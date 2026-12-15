@@ -1,0 +1,33 @@
+ÁTRIO CAFÉ 2.1
+
+Atualização no notebook do balcão
+1. Feche o sistema e copie a pasta em uso para guardar um backup.
+2. Extraia o ZIP e copie o conteúdo da pasta atrio_cafe extraída para a
+   pasta onde você já abre o INICIAR.bat. Mantenha o atrio.db que está
+   nessa pasta: ele tem o cardápio, as fotos e o histórico do balcão.
+3. Abra o INICIAR.bat como de costume.
+
+No painel
+- Abra o comprovante de consumação na própria comanda. Ele lista os itens,
+  o total, o que foi pago e quanto falta.
+- Após receber o pagamento integral, abra Recibo em Comandas encerradas.
+  Preencha o nome do pagador ou a razão social, e os documentos se desejar.
+  Clique em Atualizar recibo antes de imprimir. Os dois documentos são
+  não fiscais e podem ser impressos ou salvos como PDF pelo navegador.
+- Abra Etiquetas de validade. Informe produto, data de preparo ou abertura,
+  validade, lote e conservação, conforme o caso. Escolha o número de cópias
+  e salve o PDF pelo botão de impressão para imprimir em outro equipamento.
+  A validade é a data informada pelo operador. A etiqueta tem largura de 60 mm.
+
+Cardápio para Google e Instagram
+- Entre como administrador. Em Produtos e estoque, abra Ver cardápio
+  público para conferir os produtos e os preços que serão publicados.
+- Clique em Exportar cardápio para publicação. O ZIP contém somente a
+  página pública e os arquivos necessários. Envie esse ZIP para publicação
+  ou extraia seu conteúdo na raiz da hospedagem estática.
+- Depois que o endereço HTTPS estiver ativo, use a mesma URL no Google,
+  no Instagram e no QR de consulta. Esse link funciona fora do Wi-Fi local.
+- Quando alterar preço, fotografia, disponibilidade ou produto, gere outro
+  ZIP e publique os novos arquivos no mesmo endereço.
+- O cardápio público é de consulta. Pedidos e chamadas de atendimento
+  continuam entrando pelos links de mesa da rede local.

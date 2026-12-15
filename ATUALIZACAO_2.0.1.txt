@@ -1,0 +1,24 @@
+ÁTRIO CAFÉ — CORREÇÃO 2.0.1
+
+1. Feche o servidor antigo (Ctrl+C na janela preta).
+2. Faça uma cópia da pasta atual inteira em outro local, incluindo
+   atrio.db, backups e eventuais arquivos atrio.db-wal e atrio.db-shm.
+3. Extraia o ZIP. Copie o conteúdo da pasta atrio_cafe extraída para
+   DENTRO da pasta atual do sistema (a mesma onde está atrio.db).
+   Confirme a substituição dos arquivos quando o Windows perguntar.
+   Este pacote não contém atrio.db e não exige apagar sua pasta antiga.
+4. Execute INICIAR.bat na mesma pasta, não app.py diretamente.
+   Digite a senha administrativa que deseja usar (mínimo 8 caracteres).
+   A digitação na janela preta não aparece: isso é normal. Pressione Enter.
+5. Quando o navegador abrir, digite exatamente a mesma senha.
+   Pressione Ctrl+F5 se necessário para atualizar a página.
+6. Leia um QR Code de mesa no celular e confira a logomarca.
+   O endereço e a porta continuam os mesmos; não é preciso reimprimir
+   os QR Codes se o IP do notebook não mudou.
+
+Correções: imagem original restaurada no cabeçalho; autenticação com
+caracteres acentuados; mensagens de erro visíveis; tecla Enter no login;
+atualização dos arquivos do navegador para evitar versões antigas em cache.
+
+Se não funcionar, envie uma foto da mensagem exibida no painel e da
+janela preta do servidor, sem compartilhar a senha.

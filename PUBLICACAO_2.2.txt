@@ -1,0 +1,37 @@
+ÁTRIO CAFÉ 2.2 — QR DE MESA PELA INTERNET
+
+O notebook acessa /painel no endereço HTTPS hospedado. As sete mesas e
+o painel usam a mesma instância e o mesmo banco. O endereço raiz mostra
+o catálogo de consulta para Google e Instagram. Os pedidos entram pelos
+QRs da mesa, inclusive via dados móveis.
+
+Publicação
+- Hospede uma única instância do Dockerfile, atrás de HTTPS, na porta 8080.
+  Monte um volume persistente em /data. Guarde os backups fora desse volume.
+- Configure ADMIN_PASSWORD (senha administrativa forte) e SECRET_KEY
+  (valor aleatório com pelo menos 32 caracteres) como segredos da
+  hospedagem. Preserve SECRET_KEY entre deploys: ela assina os links
+  gerados para as mesas.
+- Ligue o domínio à instância usando o painel de DNS do domínio e o
+  certificado HTTPS da hospedagem. Encaminhe cookies e preserve os
+  métodos e caminhos HTTP. Desative o cache de respostas dinâmicas.
+- Antes da troca, feche o Átrio local e transfira pela área privada da
+  hospedagem uma cópia consistente de atrio.db para /data/atrio.db.
+  Pare qualquer instância que use esse volume antes da cópia. Se houver
+  arquivos -wal ou -shm no notebook, use o backup do SQLite da base atual
+  em vez de copiar apenas o arquivo principal com o servidor em execução.
+- No notebook do balcão, abra https://SEU-DOMINIO/painel no navegador,
+  faça login e ative o aviso sonoro. Confira os produtos e as comandas
+  antes de redirecionar o atendimento para a instância hospedada.
+- Em Administração > QR Codes das mesas, gere sete códigos com a URL
+  HTTPS final e substitua os QR Codes antigos das placas. O link numérico
+  antigo não funciona como QR de pedido no serviço online.
+- Teste com o Wi-Fi do telefone desligado: use o QR, mande um pedido,
+  confirme a mesa no painel e confira a atualização do status no celular.
+  Teste solicitar conta, imprimir comprovante e, após pagar, gerar recibo.
+
+Durante o uso online, registre alterações de catálogo e pedidos no
+painel online. A cópia antiga no notebook não recebe essas atualizações.
+Mantenha a conexão de internet do notebook disponível durante o serviço.
+Se você instalar a 2.2 localmente pelo INICIAR.bat, ela segue operando
+na rede local até o serviço hospedado entrar no ar.

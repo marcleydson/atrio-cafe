@@ -1,0 +1,433 @@
+"""Átrio 2.0: additive migration and transactional business rules."""
+import os, secrets, sqlite3, json, threading, time
+import hashlib
+import hmac
+from pathlib import Path
+from datetime import datetime, timedelta
+from functools import wraps
+from flask import request, jsonify, session, render_template, abort, make_response
+from werkzeug.security import generate_password_hash, check_password_hash
+
+METHODS = ('Pix','Dinheiro','Crédito','Débito')
+def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
+    app.config['MAX_CONTENT_LENGTH'] = 2_000_000
+    root = Path(DB).resolve().parent
+    backups = root / 'backups'
+    backups.mkdir(exist_ok=True)
+    def backup(name):
+        target = backups / (name+'.db')
+        with db() as src, sqlite3.connect(target) as dst:
+            src.backup(dst)
+        return target
+    with db() as c:
+        version = c.execute('PRAGMA user_version').fetchone()[0]
+    if version < 2:
+        backup('antes-v2-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        fields = {
+            'products':{'cost':'INTEGER NOT NULL DEFAULT 0','team_price':'INTEGER NOT NULL DEFAULT 0','stock':'INTEGER','ingredients':"TEXT NOT NULL DEFAULT ''",'volume':"TEXT NOT NULL DEFAULT ''",'allergens':"TEXT NOT NULL DEFAULT ''",'flavor':"TEXT NOT NULL DEFAULT ''",'options':"TEXT NOT NULL DEFAULT '[]'",'commission':'INTEGER NOT NULL DEFAULT 0'},
+            'orders':{'cancel_reason':"TEXT NOT NULL DEFAULT ''"},
+            'order_items':{'product_id':'INTEGER','unit_cost':'INTEGER NOT NULL DEFAULT 0','commission':'INTEGER NOT NULL DEFAULT 0','customization':"TEXT NOT NULL DEFAULT ''",'stock_used':'INTEGER NOT NULL DEFAULT 0'}
+        }
+        for table, cols in fields.items():
+            have = {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
+            for col, typ in cols.items():
+                if col not in have:
+                    c.execute(f'ALTER TABLE {table} ADD COLUMN {col} {typ}')
+                    if col=='team_price': c.execute('UPDATE products SET team_price=price')
+        for sql in [
+            'CREATE TABLE IF NOT EXISTS categories(name TEXT PRIMARY KEY, position INTEGER NOT NULL DEFAULT 0)',
+            'CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,pin TEXT NOT NULL DEFAULT "")',
+            'CREATE TABLE IF NOT EXISTS consumption(id INTEGER PRIMARY KEY,member_id INTEGER NOT NULL,product_id INTEGER,name TEXT,qty INTEGER,unit_price INTEGER,unit_cost INTEGER,customization TEXT,created_at TEXT)',
+            'CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY,tab_id INTEGER,member_id INTEGER,method TEXT NOT NULL,amount INTEGER NOT NULL,created_at TEXT NOT NULL)',
+            'CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY,table_no INTEGER,customer TEXT,kind TEXT,message TEXT,created_at TEXT,resolved INTEGER DEFAULT 0)',
+            'CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,actor TEXT,action TEXT,details TEXT,created_at TEXT)',
+            'CREATE TABLE IF NOT EXISTS cash_closings(id INTEGER PRIMARY KEY,day TEXT UNIQUE,expected INTEGER,counted INTEGER,note TEXT,created_at TEXT)',
+            'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)'
+        ]: c.execute(sql)
+        c.execute('INSERT OR IGNORE INTO categories(name,position) SELECT category,MIN(id) FROM products GROUP BY category')
+        for name in ('Belle','Brisa','Milena','Marcley'):
+            c.execute('INSERT OR IGNORE INTO members(name) VALUES(?)',(name,))
+        if version<2:
+            c.execute("""INSERT INTO payments(tab_id,method,amount,created_at)
+                SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price),0),t.closed_at
+                FROM tabs t LEFT JOIN orders o ON o.tab_id=t.id LEFT JOIN order_items i ON i.order_id=o.id
+                WHERE t.paid=1 AND t.closed_at IS NOT NULL GROUP BY t.id""")
+        c.execute('PRAGMA user_version=2')
+    def automatic():
+        while True:
+            try:
+                name='auto-'+datetime.now().strftime('%Y%m%d-%H')
+                if not (backups/(name+'.db')).exists(): backup(name)
+                for p in sorted(backups.glob('auto-*.db'))[:-168]: p.unlink()
+            except Exception: app.logger.exception('Falha no backup')
+            time.sleep(600)
+    if not os.environ.get('ATRIO_TEST'): threading.Thread(target=automatic,daemon=True).start()
+    def rows(c, sql, params=()): return [dict(r) for r in c.execute(sql,params)]
+    def payload():
+        d=request.get_json(silent=True)
+        if not isinstance(d,dict):raise ValueError('Dados inválidos')
+        return d
+    def error(msg,code=400): return jsonify(error=msg),code
+    def integer(x, low=0, high=100000000):
+        if isinstance(x,bool) or not isinstance(x,int) or not low<=x<=high: raise ValueError('Valor inválido')
+        return x
+    def audit(c,action,details):
+        actor=session.get('role') or ('Equipe '+str(session['member']) if session.get('member') else 'Cliente')
+        c.execute('INSERT INTO audit(actor,action,details,created_at) VALUES(?,?,?,?)',(actor,action,json.dumps(details,ensure_ascii=False),now()))
+    def protected(role='staff'):
+        def deco(fn):
+            @wraps(fn)
+            def wrapper(*a,**kw):
+                r=session.get('role')
+                if r not in ('admin','staff'): return error('Acesso não autorizado',401)
+                if role=='admin' and r!='admin': return error('Permissão administrativa necessária',403)
+                return fn(*a,**kw)
+            return wrapper
+        return deco
+    def replace(endpoint, fn): app.view_functions[endpoint]=fn
+    def table_code(table):
+        return hmac.new(app.secret_key.encode('utf-8'),
+                        f'atrio/mesa/{table}'.encode('ascii'), hashlib.sha256).hexdigest()
+
+    def valid_table_code(table, code):
+        return isinstance(code, str) and code.isascii() and secrets.compare_digest(code, table_code(table))
+
+    def online_table_page(table):
+        code = request.args.get('qr', '')
+        if not 1 <= table <= 7 or not valid_table_code(table, code):
+            abort(404)
+        response = make_response(render_template('index.html', table=table, table_code=code))
+        response.headers.update({'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer',
+                                 'X-Robots-Tag':'noindex'})
+        return response
+
+    if online:
+        replace('table_page', online_table_page)
+
+        @app.after_request
+        def avoid_caching_private_data(response):
+            if request.path not in ('/', '/cardapio', '/api/products') and not request.path.startswith('/static/'):
+                response.headers['Cache-Control'] = 'no-store'
+            return response
+
+    @app.before_request
+    def protect_writes():
+        if request.method in ('POST','PATCH','DELETE','PUT') and request.path.startswith('/api/'):
+            if not request.is_json: return error('Envie JSON',415)
+            if request.headers.get('Sec-Fetch-Site')=='cross-site': return error('Origem inválida',403)
+    @app.errorhandler(ValueError)
+    def invalid(e): return error(str(e))
+    @app.errorhandler(sqlite3.IntegrityError)
+    def conflict(e): return error('Operação conflitante ou duplicada',409)
+    attempts={}
+    public_events={}
+    def allow_event(kind):
+        key=(kind,request.remote_addr)
+        t=time.monotonic()
+        a=[x for x in public_events.get(key,[]) if t-x<60]
+        if len(a)>=20:return False
+        a.append(t);public_events[key]=a
+        return True
+    def allow_login(key):
+        t=time.monotonic()
+        a=[x for x in attempts.get(key,[]) if t-x<300]
+        attempts[key]=a
+        if len(a)>=8:return False
+        a.append(t);return True
+    def login():
+        if not allow_login(('panel',request.remote_addr)):return error('Tente novamente em cinco minutos',429)
+        pwd=str(payload().get('password',''))
+        with db() as c:
+            s=c.execute("SELECT value FROM settings WHERE key='staff_password'").fetchone()
+        if admin_password and secrets.compare_digest(pwd.encode('utf-8'),admin_password.encode('utf-8')): role='admin'
+        elif s and check_password_hash(s[0],pwd):role='staff'
+        elif not admin_password:return error('Servidor iniciado sem senha administrativa. Encerre o servidor e abra INICIAR.bat.',503)
+        else:return error('Senha incorreta',401)
+        attempts.pop(('panel',request.remote_addr),None)
+        session.clear();session['role']=role
+        return jsonify(ok=True,role=role)
+    replace('login',login)
+    replace('panel',lambda:render_template('panel2.html'))
+    def catalog(team=False):
+        with db() as c:
+            result=rows(c,'''SELECT p.id,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
+              p.'''+('team_price' if team else 'price')+''' price FROM products p JOIN categories c ON c.name=p.category
+              WHERE p.available=1 AND (p.stock IS NULL OR p.stock>0) ORDER BY c.position,c.name,p.id''')
+        for p in result:p['options']=json.loads(p['options'])
+        return result
+    def menu(team=False):return jsonify(catalog(team))
+    replace('products',lambda:menu())
+    def selection(c,items,team=False):
+        if not isinstance(items,list) or not 1<=len(items)<=25:raise ValueError('Escolha produtos')
+        result=[]
+        for i in items:
+            if not isinstance(i,dict):raise ValueError('Item inválido')
+            pid=integer(i.get('id'),1);qty=integer(i.get('qty'),1,20)
+            p=c.execute('SELECT * FROM products WHERE id=? AND available=1',(pid,)).fetchone()
+            if not p:raise ValueError('Produto indisponível')
+            chosen=i.get('options',[])
+            if not isinstance(chosen,list) or any(not isinstance(x,str) for x in chosen) or len(chosen)!=len(set(chosen)):raise ValueError('Adicionais inválidos')
+            opts={x['name']:x for x in json.loads(p['options'])}
+            if any(x not in opts for x in chosen):raise ValueError('Adicional indisponível')
+            if sum(opts[x].get('group')=='leite' for x in chosen)>1:raise ValueError('Escolha apenas um leite')
+            unit=p['team_price' if team else 'price']+sum(opts[x]['price'] for x in chosen)
+            if p['stock'] is not None:
+                if p['stock']<qty:raise ValueError('Estoque insuficiente: '+p['name'])
+                c.execute('UPDATE products SET stock=stock-? WHERE id=?',(qty,pid))
+            result.append((p,qty,unit,', '.join(chosen)))
+        return result
+    def place():
+        if not allow_event('order'):return error('Aguarde antes de enviar outro pedido',429)
+        d=payload(); table=integer(d.get('table'),1,7);name=str(d.get('name','')).strip()[:60]
+        if online and not valid_table_code(table, d.get('table_code')):
+            return error('Escaneie o QR Code da mesa para fazer o pedido.', 403)
+        if not name:return error('Informe seu nome')
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            selected=selection(c,d.get('items'))
+            t=c.execute('SELECT id FROM tabs WHERE table_no=? AND closed_at IS NULL',(table,)).fetchone()
+            tid=t[0] if t else c.execute('INSERT INTO tabs(table_no,opened_at) VALUES(?,?)',(table,now())).lastrowid
+            token=secrets.token_urlsafe(24)
+            oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
+            for p,q,price,custom in selected:
+                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used) VALUES(?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],p['commission'],custom,int(p['stock'] is not None)))
+            audit(c,'pedido',{'id':oid,'mesa':table})
+        return jsonify(ok=True,order_id=oid,tracking=token),201
+    replace('create_order',place)
+    def tab_total(c,tid):
+        return c.execute("SELECT COALESCE(SUM(qty*unit_price),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
+    def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=?',(tid,)).fetchone()[0]
+    @protected()
+    def state():
+        with db() as c:
+            tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
+            for t in tabs:
+                t['orders']=rows(c,'SELECT id,customer,note,status,created_at,cancel_reason FROM orders WHERE tab_id=?',(t['id'],))
+                for o in t['orders']:o['items']=rows(c,'SELECT product_name,qty,unit_price,customization FROM order_items WHERE order_id=?',(o['id'],))
+                t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
+            data=dict(tabs=tabs,alerts=rows(c,'SELECT * FROM alerts WHERE resolved=0 ORDER BY id'),role=session['role'])
+            if session['role']=='admin':
+                data['products']=rows(c,'SELECT * FROM products ORDER BY id');data['categories']=rows(c,'SELECT * FROM categories ORDER BY position,name')
+        return jsonify(data)
+    replace('state',state)
+    @protected()
+    def update_order(oid):
+        d=payload();status=d.get('status');reason=str(d.get('reason','')).strip()[:300]
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            o=c.execute('SELECT o.* FROM orders o JOIN tabs t ON t.id=o.tab_id WHERE o.id=? AND t.closed_at IS NULL',(oid,)).fetchone()
+            if not o:return error('Pedido não encontrado',404)
+            if o['status']=='Cancelado':return error('Pedido já cancelado')
+            if status=='Cancelado':
+                if not reason:return error('Informe a justificativa')
+                value=c.execute('SELECT COALESCE(SUM(qty*unit_price),0) FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
+                if paid(c,o['tab_id'])>tab_total(c,o['tab_id'])-value:return error('Há pagamento registrado; cancelamento excede saldo')
+                for i in c.execute('SELECT * FROM order_items WHERE order_id=? AND stock_used=1',(oid,)):
+                    c.execute('UPDATE products SET stock=stock+? WHERE id=?',(i['qty'],i['product_id']))
+            elif status not in ('Novo','Em preparo','Pronto','Entregue'):return error('Status inválido')
+            c.execute('UPDATE orders SET status=?,cancel_reason=? WHERE id=?',(status,reason,oid));audit(c,'status',{'pedido':oid,'status':status,'motivo':reason})
+        return jsonify(ok=True)
+    replace('update_order',update_order)
+    def payments(d):
+        entries=d.get('payments')
+        if not isinstance(entries,list) or not 1<=len(entries)<=20:raise ValueError('Informe pagamento')
+        result=[]
+        for p in entries:
+            if not isinstance(p,dict):raise ValueError('Pagamento inválido')
+            if p.get('method') not in METHODS:raise ValueError('Forma inválida')
+            result.append((p['method'],integer(p.get('amount'),1)))
+        return result
+    @protected()
+    def close_tab(tid):
+        d=payload()
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if not c.execute('SELECT 1 FROM tabs WHERE id=? AND closed_at IS NULL',(tid,)).fetchone():return error('Comanda não encontrada',404)
+            balance=tab_total(c,tid)-paid(c,tid)
+            entries=payments(d) if balance else []
+            amount=sum(x[1] for x in entries)
+            if amount>balance:return error('Pagamento excede saldo')
+            for method,value in entries:c.execute('INSERT INTO payments(tab_id,method,amount,created_at) VALUES(?,?,?,?)',(tid,method,value,now()))
+            if amount==balance:c.execute('UPDATE tabs SET paid=1,closed_at=?,payment=? WHERE id=?',(now(),'Misto' if len(entries)>1 else (entries[0][0] if entries else ''),tid))
+            audit(c,'pagamento comanda',{'id':tid,'valor':amount})
+        return jsonify(ok=True,balance=balance-amount)
+    replace('close_tab',close_tab)
+    from balcao import register_documents
+    register_documents(app, db, protected, catalog, tab_total, paid)
+    replace('home', app.view_functions['public_menu'])
+
+    @protected('admin')
+    def product(pid=None):
+        d=payload();name=str(d.get('name','')).strip()[:100];category=str(d.get('category','')).strip()
+        if not name:return error('Informe nome')
+        opts=d.get('options',[])
+        if not isinstance(opts,list):return error('Opções inválidas')
+        clean=[]
+        for o in opts:
+            if not isinstance(o,dict):return error('Opção inválida')
+            n=str(o.get('name','')).strip()[:80]
+            if not n or n in [x['name'] for x in clean]:return error('Nome de adicional vazio ou duplicado')
+            clean.append(dict(name=n,price=integer(o.get('price')),group='leite' if o.get('group')=='leite' else 'extra'))
+        vals=(name,category,integer(d.get('price')),integer(d.get('team_price')),integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),integer(d.get('commission',0),0,10000))
+        cols='name,category,price,team_price,cost,stock,available,description,image,ingredients,volume,allergens,flavor,options,commission'
+        with db() as c:
+            if not c.execute('SELECT 1 FROM categories WHERE name=?',(category,)).fetchone():return error('Selecione uma categoria existente')
+            old=None
+            if pid is None:pid=c.execute('INSERT INTO products('+cols+') VALUES('+','.join('?' for _ in vals)+')',vals).lastrowid
+            else:
+                row=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
+                if row:old={k:row[k] for k in row.keys() if k!='image'}
+                if not c.execute('UPDATE products SET '+','.join(x+'=?' for x in cols.split(','))+' WHERE id=?',(*vals,pid)).rowcount:return error('Produto não encontrado',404)
+            new={k:v for k,v in zip(cols.split(','),vals) if k!='image'}
+            audit(c,'produto',{'id':pid,'before':old,'after':new,'photo':bool(d.get('image'))})
+        return jsonify(ok=True,id=pid)
+    replace('edit_product',product);replace('add_product',product)
+    @app.post('/api/admin/categories')
+    @protected('admin')
+    def category():
+        d=payload();name=str(d.get('name','')).strip()[:70];old=d.get('old');pos=integer(d.get('position',0),0,10000)
+        if not name:return error('Informe categoria')
+        with db() as c:
+            if d.get('delete'):
+                if c.execute('SELECT 1 FROM products WHERE category=?',(old,)).fetchone():return error('Categoria possui produtos')
+                c.execute('DELETE FROM categories WHERE name=?',(old,))
+            elif old:
+                c.execute('UPDATE categories SET name=?,position=? WHERE name=?',(name,pos,old));c.execute('UPDATE products SET category=? WHERE category=?',(name,old))
+            else:c.execute('INSERT INTO categories VALUES(?,?)',(name,pos))
+            audit(c,'categoria',d)
+        return jsonify(ok=True)
+    @app.post('/api/alerts')
+    def alert():
+        if not allow_event('alert'):return error('Aguarde antes de enviar outra solicitação',429)
+        d=payload();table=integer(d.get('table'),1,7);name=str(d.get('name','')).strip()[:60];kind=d.get('kind')
+        if online and not valid_table_code(table, d.get('table_code')):
+            return error('Escaneie o QR Code da mesa para chamar o balcão.', 403)
+        if not name or kind not in ('Atendente','Conta','Tatuagem','Piercing'):return error('Informe nome e solicitação')
+        with db() as c:
+            c.execute('INSERT INTO alerts(table_no,customer,kind,message,created_at) VALUES(?,?,?,?,?)',(table,name,kind,str(d.get('message',''))[:500],now()))
+        return jsonify(ok=True)
+    @app.post('/api/admin/alerts/<int:aid>')
+    @protected()
+    def resolve(aid):
+        with db() as c:c.execute('UPDATE alerts SET resolved=1 WHERE id=?',(aid,));audit(c,'alerta resolvido',{'id':aid})
+        return jsonify(ok=True)
+    @app.get('/equipe')
+    def team_page():return render_template('team.html')
+    @app.get('/api/members')
+    def members():
+        with db() as c:return jsonify(rows(c,'SELECT id,name FROM members ORDER BY id'))
+    @app.post('/api/team/login')
+    def team_login():
+        d=payload(); mid=integer(d.get('id'),1)
+        if not allow_login(('team',request.remote_addr,mid)):return error('Tente novamente em cinco minutos',429)
+        with db() as c:r=c.execute('SELECT * FROM members WHERE id=?',(mid,)).fetchone()
+        if not r or not r['pin'] or not check_password_hash(r['pin'],str(d.get('pin',''))):return error('PIN inválido ou não cadastrado',401)
+        session.clear();session['member']=mid;return jsonify(ok=True)
+    def member_required(fn):
+        @wraps(fn)
+        def w(*a,**k):
+            if not session.get('member'):return error('Entre com seu PIN',401)
+            return fn(*a,**k)
+        return w
+    @app.get('/api/team/products')
+    @member_required
+    def team_menu():return menu(True)
+    @app.post('/api/team/consume')
+    @member_required
+    def consume():
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for p,q,price,custom in selection(c,payload().get('items'),True):
+                c.execute('INSERT INTO consumption(member_id,product_id,name,qty,unit_price,unit_cost,customization,created_at) VALUES(?,?,?,?,?,?,?,?)',(session['member'],p['id'],p['name'],q,price,p['cost'],custom,now()))
+            audit(c,'consumo',{'member':session['member']})
+        return jsonify(ok=True)
+    def statement(c,mid):
+        entries=rows(c,'SELECT * FROM consumption WHERE member_id=? ORDER BY id DESC',(mid,))
+        pay=rows(c,'SELECT method,amount,created_at FROM payments WHERE member_id=? ORDER BY id DESC',(mid,))
+        total=sum(x['qty']*x['unit_price'] for x in entries);received=sum(x['amount'] for x in pay)
+        today=datetime.now().date();friday=today+timedelta(days=(4-today.weekday())%7)
+        start=friday-timedelta(days=6)
+        weekly=sum(x['qty']*x['unit_price'] for x in entries if str(start)<=x['created_at'][:10]<=str(friday))
+        weekly_paid=sum(x['amount'] for x in pay if str(start)<=x['created_at'][:10]<=str(friday))
+        return dict(entries=entries,payments=pay,total=total,received=received,balance=total-received,next_friday=str(friday),week_start=str(start),weekly_consumption=weekly,weekly_received=weekly_paid)
+    @app.get('/api/team/statement')
+    @member_required
+    def own_statement():
+        with db() as c:
+            s=statement(c,session['member'])
+            for e in s['entries']:e.pop('unit_cost',None)
+            return jsonify(s)
+    @app.get('/api/admin/members')
+    @protected('admin')
+    def all_members():
+        with db() as c:return jsonify([dict(m,**statement(c,m['id'])) for m in rows(c,'SELECT id,name FROM members')])
+    @app.post('/api/admin/members/<int:mid>')
+    @protected('admin')
+    def manage_member(mid):
+        d=payload()
+        with db() as c:
+            if not c.execute('SELECT 1 FROM members WHERE id=?',(mid,)).fetchone():return error('Pessoa inexistente',404)
+            if 'pin' in d:
+                pin=str(d['pin'])
+                if not pin.isdigit() or not 4<=len(pin)<=8:return error('PIN de 4 a 8 dígitos')
+                c.execute('UPDATE members SET pin=? WHERE id=?',(generate_password_hash(pin),mid))
+                audit(c,'PIN alterado',{'id':mid})
+            else:
+                for method,amount in payments(d):c.execute('INSERT INTO payments(member_id,method,amount,created_at) VALUES(?,?,?,?)',(mid,method,amount,now()))
+                audit(c,'acerto equipe',{'id':mid})
+        return jsonify(ok=True)
+    @app.post('/api/admin/staff')
+    @protected('admin')
+    def staff():
+        pwd=str(payload().get('password',''))
+        if len(pwd)<8:return error('Senha precisa de pelo menos 8 caracteres')
+        with db() as c:c.execute("INSERT OR REPLACE INTO settings VALUES('staff_password',?)",(generate_password_hash(pwd),));audit(c,'senha atendente alterada',{})
+        return jsonify(ok=True)
+    @protected('admin')
+    def report():
+        period=request.args.get('day',now()[:10])
+        if len(period) not in (7,10):return error('Data inválida')
+        with db() as c:
+            pay=rows(c,'SELECT method,SUM(amount) total FROM payments WHERE substr(created_at,1,?)=? GROUP BY method',(len(period),period))
+            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost,SUM(qty*unit_price*commission/10000) commission FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(o.created_at,1,?)=? GROUP BY product_name""",(len(period),period))
+            team=rows(c,'SELECT name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost FROM consumption WHERE substr(created_at,1,?)=? GROUP BY name',(len(period),period))
+            cash=rows(c,'SELECT * FROM cash_closings WHERE substr(day,1,?)=?',(len(period),period))
+            sources=rows(c,"SELECT CASE WHEN member_id IS NULL THEN 'Clientes' ELSE 'Equipe' END source,SUM(amount) total FROM payments WHERE substr(created_at,1,?)=? GROUP BY source",(len(period),period))
+            return jsonify(payments=pay,items=items,team=team,cash=cash,sources=sources)
+    replace('report',report)
+    @app.post('/api/admin/cash')
+    @protected('admin')
+    def cash():
+        d=payload();day=str(d.get('day',''));datetime.strptime(day,'%Y-%m-%d')
+        with db() as c:
+            expected=c.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE method='Dinheiro' AND substr(created_at,1,10)=?",(day,)).fetchone()[0]
+            c.execute('INSERT INTO cash_closings(day,expected,counted,note,created_at) VALUES(?,?,?,?,?)',(day,expected,integer(d.get('counted')),str(d.get('note',''))[:500],now()))
+            audit(c,'fechamento caixa',{'dia':day})
+        return jsonify(ok=True)
+    @app.get('/api/admin/audit')
+    @protected('admin')
+    def history():
+        with db() as c:return jsonify(rows(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'))
+    @app.get('/qrcodes')
+    def qr_page():
+        if session.get('role')!='admin':return error('Acesso não autorizado',401)
+        return render_template('qr.html', online=online)
+    @app.get('/api/admin/qr/<int:table>')
+    @protected('admin')
+    def qr_svg(table):
+        import qrcode
+        from qrcode.image.svg import SvgPathImage
+        from flask import Response
+        from urllib.parse import urlsplit
+        base=request.args.get('base','').rstrip('/')
+        u=urlsplit(base)
+        if not 1<=table<=7 or u.scheme not in ('http','https') or not u.netloc or u.path or u.query or u.fragment:return error('Endereço inválido')
+        if online and u.scheme != 'https':
+            return error('Use o endereço HTTPS do sistema online.')
+        link = base + '/mesa/' + str(table)
+        if online:
+            link += '?qr=' + table_code(table)
+        return Response(qrcode.make(link,image_factory=SvgPathImage).to_string(),
+                        mimetype='image/svg+xml', headers={'Cache-Control':'no-store'})

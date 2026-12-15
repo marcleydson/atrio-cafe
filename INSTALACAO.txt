@@ -1,0 +1,62 @@
+ÁTRIO CAFÉ 2.0 — INSTALAÇÃO WINDOWS 10
+
+1. Pare a versão anterior (Ctrl+C na janela do servidor).
+2. Descompacte este ZIP em uma pasta NOVA, por exemplo C:\AtrioCafe2.
+3. Se já tem dados: copie o atrio.db da pasta anterior para a pasta nova,
+   ao lado de app.py. Faça uma cópia separada do banco antes. Se houver
+   arquivos atrio.db-wal ou atrio.db-shm, não copie um banco em execução:
+   encerre o servidor anterior e confirme que o WAL foi consolidado.
+   Mantenha a pasta antiga intacta como segurança.
+4. Instale Python 3.10 ou superior (python.org) com o lançador py.
+5. Execute INSTALAR.bat (requer internet para baixar Flask, Waitress e
+   qrcode). Será criada uma pasta .venv e um atalho na área de trabalho.
+6. Execute TESTAR.bat para testar com um banco temporário independente.
+7. Execute INICIAR.bat ou o atalho. Informe sua senha de administrador
+   de pelo menos 8 caracteres. A senha é definida a cada inicialização.
+   O navegador abre http://127.0.0.1:5000/painel.
+8. Mantenha a janela do servidor aberta durante o expediente.
+
+REDE LOCAL E QR CODES
+No Windows, permita o Python no Firewall somente para a rede privada
+da cafeteria, se solicitado. Não encaminhe a porta do roteador para
+a internet. Celulares e notebook devem estar na mesma rede Wi-Fi, sem
+isolamento de dispositivos. Use o IP informado na janela do servidor.
+Se necessário, CMD > ipconfig e localize o IPv4 da rede Wi-Fi.
+Teste no celular: http://IP_DO_NOTEBOOK:5000/mesa/1.
+No painel, após entrar como admin, abra http://127.0.0.1:5000/qrcodes,
+informe http://IP_DO_NOTEBOOK:5000, gere e imprima os sete códigos.
+Reserve o endereço IP do notebook no roteador para não precisar
+reimprimir se ele mudar. Nunca imprima QR com localhost ou 127.0.0.1.
+
+PRIMEIRA CONFIGURAÇÃO
+No painel admin, defina senha dos atendentes, PIN de cada integrante
+(Belle, Brisa, Milena e Marcley), estoque, custos, preços e comissões.
+Preços iniciais são provisórios. A comissão é percentual do valor
+do item. Em estoque, deixe vazio para quantidade não controlada.
+Cadastre ingredientes, volumes e alérgenos conforme os produtos
+reais; não há informações presumidas. Adicionais: um por linha, por
+exemplo Leite de aveia | 2.00 | leite ou Xarope | 1.50 | extra.
+Em Consumo da equipe, a pessoa entra em /equipe usando seu PIN.
+Acertos são registrados pelo administrador; saldo positivo é dívida,
+negativo é crédito antecipado. A sexta-feira aparece no extrato.
+No painel do balcão, clique em Ativar aviso sonoro uma vez.
+Pedidos e alertas são atualizados a cada três segundos.
+Pagamentos são lançamentos manuais; não há cobrança bancária automática.
+Acertos e pagamentos parciais ficam separados dos pedidos registrados.
+
+BACKUPS
+Na inicialização ocorre migração aditiva das tabelas existentes.
+O backup anterior à migração fica em backups/antes-v2-*.db.
+Há backup horário enquanto o sistema está rodando, até 168 arquivos.
+Para restaurar, pare o servidor, guarde o banco atual e seus arquivos
+WAL/SHM em outro local e copie um backup escolhido como atrio.db.
+Faça também cópias externas periodicamente. Não exponha o banco a terceiros.
+
+VALIDAÇÃO
+O ambiente de desenvolvimento não conseguiu baixar Flask, Waitress e
+qrcode por restrição de rede. Os testes integrados acompanham o pacote
+e devem ser executados no seu notebook antes do uso comercial.
+Teste os QR em sete mesas, som, envio de fotos, alterações de preço,
+consumo, cancelamento, pagamento misto, permissões e backup.
+O sistema foi projetado para rede local; não está auditado para
+exposição pública na internet. A impressora Elgin i7 não está integrada.

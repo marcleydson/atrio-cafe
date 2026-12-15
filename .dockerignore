@@ -1,0 +1,9 @@
+**
+!requirements.txt
+!app.py
+!atrio2.py
+!balcao.py
+!static/
+!static/**
+!templates/
+!templates/**
