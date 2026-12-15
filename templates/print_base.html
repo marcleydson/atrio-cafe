@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}{% endblock %} | Átrio Café</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:1rem auto;padding:0 .7rem;max-width:46rem;color:#17130f;font:15px system-ui,sans-serif}
+  form{display:flex;gap:.6rem;flex-wrap:wrap;align-items:end;margin:1rem 0}
+  label{display:grid;gap:.2rem}
+  input,button{font:inherit;padding:.35rem}
+  h1,h2,p{margin:.35em 0}
+  table{width:100%;border-collapse:collapse}
+  td,th{padding:.3rem 0;border-bottom:1px solid #ccc;text-align:left;vertical-align:top}
+  td:last-child,th:last-child{text-align:right}
+  @media print{
+    @page{margin:4mm}
+    body{margin:0;padding:0}
+    .controls{display:none!important}
+    tr{break-inside:avoid}
+  }
+  {% block css %}{% endblock %}
+</style>
+</head>
+<body>{% block body %}{% endblock %}</body>
+</html>

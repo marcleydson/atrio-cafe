@@ -1,0 +1,52 @@
+{% extends 'print_base.html' %}
+{% set receipt = kind == 'recibo' %}
+{% set heading = 'Recibo de pagamento' if receipt else 'Comprovante de consumação' %}
+{% block title %}{{ heading }}{% endblock %}
+{% block css %}
+.document{max-width:72mm;font-size:12px;overflow-wrap:anywhere}
+.document h1{font-size:17px}
+.document h2{font-size:14px}
+.signature{margin-top:2.3rem;padding-top:.25rem;border-top:1px solid}
+{% endblock %}
+{% block body %}
+<div class="controls">
+  {% if receipt %}
+  <form method="post">
+    <label>Cliente ou razão social<input name="payer" maxlength="150" value="{{ details.payer }}"></label>
+    <label>CPF/CNPJ do pagador<input name="payer_id" maxlength="150" value="{{ details.payer_id }}"></label>
+    <label>CNPJ do Átrio<input name="issuer_id" maxlength="150" value="{{ details.issuer_id }}"></label>
+    <button>Atualizar recibo</button>
+  </form>
+  {% endif %}
+  <button type="button" onclick="window.print()">Imprimir / salvar PDF</button>
+</div>
+<article class="document">
+  <strong>Átrio Café</strong>
+  {% if details.issuer_id %}<p>CNPJ: {{ details.issuer_id }}</p>{% endif %}
+  <h1>{{ heading }}</h1>
+  <p>Comanda nº {{ tab.id }} · Mesa {{ tab.table_no }}</p>
+  <p>{{ (tab.closed_at if receipt else tab.opened_at) | data_br }}</p>
+  {% if receipt %}
+  <p>Recebemos{% if details.payer %} de <strong>{{ details.payer }}</strong>{% endif %}
+     o valor de <strong>{{ received | brl }}</strong> referente à consumação abaixo.</p>
+  {% if details.payer_id %}<p>CPF/CNPJ do pagador: {{ details.payer_id }}</p>{% endif %}
+  {% endif %}
+  <table>
+    <thead><tr><th scope="col">Item</th><th scope="col">Valor</th></tr></thead>
+    <tbody>
+    {% for item in items %}
+      <tr><td>{{ item.qty }} × {{ item.product_name }}{% if item.customization %}<br>{{ item.customization }}{% endif %}</td>
+      <td>{{ (item.qty * item.unit_price) | brl }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p><strong>Total da consumação: {{ total | brl }}</strong></p>
+  {% if receipt %}
+    {% for payment in payments %}<p>{{ payment.method }}: {{ payment.amount | brl }}</p>{% endfor %}
+    <p class="signature">Assinatura do responsável</p>
+  {% else %}
+    <p>Pago: {{ received | brl }} · Saldo: {{ (total-received) | brl }}</p>
+  {% endif %}
+  <p>Documento não fiscal</p>
+</article>
+{% endblock %}

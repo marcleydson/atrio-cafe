@@ -1,0 +1,36 @@
+{% extends 'print_base.html' %}
+{% block title %}Etiquetas de validade{% endblock %}
+{% block css %}
+.labels{display:flex;flex-wrap:wrap;gap:3mm}
+.label{width:60mm;max-width:100%;border:1px solid #333;padding:3mm;font-size:12px;break-inside:avoid;overflow-wrap:anywhere}
+{% endblock %}
+{% block body %}
+<div class="controls">
+  <h1>Etiquetas de validade</h1>
+  <form method="post">
+    <label>Produto<input name="product" required maxlength="150" value="{{ data.product if data else '' }}"></label>
+    <label>Data de preparo ou abertura<input name="prepared" type="date" required value="{{ data.prepared if data else '' }}"></label>
+    <label>Validade<input name="expires" type="date" required value="{{ data.expires if data else '' }}"></label>
+    <label>Lote<input name="batch" maxlength="150" value="{{ data.batch if data else '' }}"></label>
+    <label>Conservação<input name="storage" maxlength="150" value="{{ data.storage if data else '' }}"></label>
+    <label>Cópias<input name="copies" type="number" min="1" max="50" required value="{{ data.copies if data else 1 }}"></label>
+    <button>Gerar etiquetas</button>
+  </form>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% if data and not error %}<button type="button" onclick="window.print()">Imprimir / salvar PDF</button>{% endif %}
+</div>
+{% if data and not error %}
+<div class="labels">
+  {% for _ in range(data.count) %}
+  <article class="label">
+    <strong>Átrio Café</strong>
+    <h2>{{ data.product }}</h2>
+    <p>Preparo/abertura: {{ data.prepared_br }}</p>
+    <p><strong>Validade: {{ data.expires_br }}</strong></p>
+    {% if data.batch %}<p>Lote: {{ data.batch }}</p>{% endif %}
+    {% if data.storage %}<p>Conservação: {{ data.storage }}</p>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

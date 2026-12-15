@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cardápio | Átrio Café</title>
+  <meta name="description" content="Confira o cardápio do Átrio Café.">
+  <link rel="stylesheet" href="./static/style.css">
+  <style>
+    .category-nav{display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
+    .category-nav a{display:inline-block;border:1px solid currentColor;border-radius:1rem;padding:.35rem .65rem}
+    .public-product{display:grid;grid-template-columns:minmax(0,1fr);gap:.8rem;margin-bottom:1rem}
+    .public-product img{width:100%;max-height:17rem;object-fit:cover;border-radius:.7rem}
+    .public-product h3{margin:.2rem 0}
+    @media(min-width:580px){.public-product:has(img){grid-template-columns:10rem 1fr}}
+  </style>
+</head>
+<body>
+<header><img class="logo" src="./static/logo.jpg" alt="Átrio Café"><h1>Cardápio</h1></header>
+<main>
+  {% set categories = products | map(attribute='category') | unique(case_sensitive=true) | list %}
+  <nav class="category-nav" aria-label="Categorias">
+  {% for category in categories %}<a href="#categoria-{{ loop.index }}">{{ category }}</a>{% endfor %}
+  </nav>
+  {% for category in categories %}
+  <section id="categoria-{{ loop.index }}">
+    <h2>{{ category }}</h2>
+    {% for product in products if product.category == category %}
+    <article class="card public-product">
+      {% if product.image.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')) %}
+      <img src="{{ product.image }}" alt="{{ product.name }}" loading="lazy">
+      {% endif %}
+      <div>
+        <h3>{{ product.name }}{% if product.flavor %} · {{ product.flavor }}{% endif %}</h3>
+        <strong>{{ product.price | brl }}</strong>{% if product.volume %} · {{ product.volume }}{% endif %}
+        {% if product.description %}<p>{{ product.description }}</p>{% endif %}
+        {% if product.ingredients %}<p>Ingredientes: {{ product.ingredients }}</p>{% endif %}
+        {% if product.allergens %}<p>Alérgenos: {{ product.allergens }}</p>{% endif %}
+        {% if product.options %}<details><summary>Adicionais e opções</summary><ul>
+          {% for option in product.options %}<li>{{ option.name }} · {{ option.price | brl }}</li>{% endfor %}
+        </ul></details>{% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </section>
+  {% else %}<p>Cardápio indisponível no momento.</p>{% endfor %}
+</main>
+</body>
+</html>
