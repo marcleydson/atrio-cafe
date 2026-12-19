@@ -25,7 +25,8 @@
   {% if details.issuer_id %}<p>CNPJ: {{ details.issuer_id }}</p>{% endif %}
   <h1>{{ heading }}</h1>
   <p>Comanda nº {{ tab.id }} · Mesa {{ tab.table_no }}</p>
-  <p>{{ (tab.closed_at if receipt else tab.opened_at) | data_br }}</p>
+  <p>{{ (document_date if receipt else tab.opened_at) | data_br }}</p>
+  {% if customer %}<p>Cliente: {{ customer }}</p>{% endif %}
   {% if receipt %}
   <p>Recebemos{% if details.payer %} de <strong>{{ details.payer }}</strong>{% endif %}
      o valor de <strong>{{ received | brl }}</strong> referente à consumação abaixo.</p>
