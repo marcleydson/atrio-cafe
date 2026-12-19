@@ -1,0 +1,34 @@
+ÁTRIO CAFÉ 2.3
+
+Atendimento
+A central no topo reúne novos pedidos, chamados e solicitações de conta.
+Ative o som em cada navegador usado no balcão. Com a central pendente,
+o aviso se repete a cada 15 segundos enquanto o navegador estiver ativo.
+Os pedidos em andamento aparecem primeiro pelo horário de chegada.
+
+Produção
+Configure tempo de preparo e equipamento nos produtos que precisarem.
+A fila mostra os itens por pedido. Inicie, marque como pronto e entregue
+cada item. O cronômetro começa ao iniciar o item. O horário sugerido dos
+itens mais rápidos ajuda a combinar comida e bebida do mesmo pedido.
+
+Caixa
+A comanda reúne os pedidos pelo nome digitado na mesma mesa. Para
+consumos separados, clientes com o mesmo nome devem usar nomes distintos.
+O pagamento individual pode ser registrado sem encerrar a mesa. O
+recebimento coletivo parcial abate os saldos em ordem de chegada.
+Comandas antigas com pagamentos sem cliente identificado seguem pelo
+recebimento da mesa. Os comprovantes e recibos abrem para impressão no
+navegador. Depois de quitada, a comanda pode ser encerrada ao concluir
+as entregas.
+
+Atualização da instância existente
+Use as mesmas variáveis, domínio e volume /data da publicação atual.
+Preserve SECRET_KEY para que os QR Codes atuais continuem funcionando.
+Publique fora do horário de atendimento após conferir o backup SQLite.
+A atualização acrescenta campos ao banco /data/atrio.db sem importar ou
+reiniciar o histórico. Quando necessário, guarda uma cópia pré-migração
+em /data/backups/pre-v23.db, preservando a cópia que já estiver ali.
+Verifique o cardápio, abra o painel em dois dispositivos e teste pedido,
+preparo, entrega, pagamento e impressão. Para continuar usando estoque
+livre, mantenha o campo de estoque do produto vazio.

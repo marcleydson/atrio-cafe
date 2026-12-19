@@ -15,7 +15,7 @@ def timestamp(value):
     return datetime.fromisoformat(value).strftime('%d/%m/%Y às %H:%M')
 
 
-def register_documents(app, db, protected, catalog, tab_total, paid):
+def register_documents(app, db, protected, catalog):
     app.jinja_env.filters.update(brl=money, data_br=timestamp)
 
     @app.get('/cardapio')
@@ -39,13 +39,21 @@ def register_documents(app, db, protected, catalog, tab_total, paid):
     @protected()
     def closed_tabs():
         with db() as connection:
-            return [dict(row) for row in connection.execute("""
+            records = [dict(row) for row in connection.execute("""
                 SELECT t.id, t.table_no, t.closed_at,
                     (SELECT customer FROM orders WHERE tab_id=t.id
                      AND status<>'Cancelado' ORDER BY id LIMIT 1) AS customer
                 FROM tabs t WHERE t.paid=1 AND t.closed_at IS NOT NULL
                 ORDER BY t.closed_at DESC, t.id DESC LIMIT 100
             """)]
+            for record in records:
+                record['customers'] = [dict(row) for row in connection.execute("""
+                    SELECT DISTINCT o.customer FROM orders o JOIN payments p
+                        ON p.tab_id=o.tab_id AND p.customer=o.customer
+                    WHERE o.tab_id=? AND o.status<>'Cancelado'
+                    ORDER BY o.customer
+                """, (record['id'],))]
+            return records
 
     @app.route('/balcao/comandas/<int:tab_id>/<kind>', methods=['GET', 'POST'])
     @protected()
@@ -57,20 +65,31 @@ def register_documents(app, db, protected, catalog, tab_total, paid):
             tab = connection.execute('SELECT * FROM tabs WHERE id=?', (tab_id,)).fetchone()
             if tab is None:
                 abort(404)
-            total = tab_total(connection, tab_id)
-            received = paid(connection, tab_id)
-            if kind == 'recibo' and (not tab['closed_at'] or not tab['paid']
-                                     or received < total or received <= 0):
-                return 'Recibo disponível após a quitação da comanda.', 409
-            items = connection.execute("""
+            customer = request.args.get('cliente')
+            args = (tab_id,)
+            order_filter = ''
+            payment_filter = ''
+            if customer is not None:
+                args += (customer,)
+                order_filter = ' AND o.customer=?'
+                payment_filter = ' AND customer=?'
+            items = connection.execute(f"""
                 SELECT i.product_name, i.customization, i.qty, i.unit_price, o.customer
                 FROM order_items i JOIN orders o ON o.id=i.order_id
-                WHERE o.tab_id=? AND o.status<>'Cancelado' ORDER BY o.id, i.id
-            """, (tab_id,)).fetchall()
-            payments = connection.execute("""
-                SELECT method, SUM(amount) AS amount FROM payments
-                WHERE tab_id=? GROUP BY method ORDER BY MIN(id)
-            """, (tab_id,)).fetchall()
+                WHERE o.tab_id=? AND o.status<>'Cancelado'{order_filter} ORDER BY o.id, i.id
+            """, args).fetchall()
+            if customer is not None and not items:
+                abort(404)
+            payments = connection.execute(f"""
+                SELECT method, SUM(amount) AS amount, MAX(created_at) AS last_payment
+                FROM payments WHERE tab_id=?{payment_filter} GROUP BY method ORDER BY MIN(id)
+            """, args).fetchall()
+            total = sum(i['qty'] * i['unit_price'] for i in items)
+            received = sum(p['amount'] for p in payments)
+            if kind == 'recibo' and (received < total or received <= 0
+                                     or (customer is None and not tab['paid'])):
+                return 'Recibo disponível após a quitação do consumo.', 409
+            document_date = max((p['last_payment'] for p in payments), default=tab['opened_at'])
         details = {key: request.form.get(key, default).strip()[:150]
                    for key, default in (
                        ('payer', items[0]['customer'] if items else ''),
@@ -78,7 +97,7 @@ def register_documents(app, db, protected, catalog, tab_total, paid):
                    )}
         response = make_response(render_template('tab_document.html', kind=kind, tab=tab,
                                  items=items, payments=payments, total=total,
-                                 received=received, details=details))
+                                 received=received, details=details, customer=customer, document_date=document_date))
         response.headers['Cache-Control'] = 'no-store'
         return response
 

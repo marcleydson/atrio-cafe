@@ -23,6 +23,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         version = c.execute('PRAGMA user_version').fetchone()[0]
     if version < 2:
         backup('antes-v2-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
+    if version == 2 and not (backups / 'pre-v23.db').exists():
+        backup('pre-v23')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         fields = {
@@ -30,6 +32,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             'orders':{'cancel_reason':"TEXT NOT NULL DEFAULT ''"},
             'order_items':{'product_id':'INTEGER','unit_cost':'INTEGER NOT NULL DEFAULT 0','commission':'INTEGER NOT NULL DEFAULT 0','customization':"TEXT NOT NULL DEFAULT ''",'stock_used':'INTEGER NOT NULL DEFAULT 0'}
         }
+        fields['products'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
+                                  equipment="TEXT NOT NULL DEFAULT ''")
+        fields['orders']['revision'] = 'INTEGER NOT NULL DEFAULT 0'
+        fields['order_items'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
+                                     equipment="TEXT NOT NULL DEFAULT ''",
+                                     prep_status='TEXT', prep_started='TEXT')
         for table, cols in fields.items():
             have = {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
             for col, typ in cols.items():
@@ -54,7 +62,10 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price),0),t.closed_at
                 FROM tabs t LEFT JOIN orders o ON o.tab_id=t.id LEFT JOIN order_items i ON i.order_id=o.id
                 WHERE t.paid=1 AND t.closed_at IS NOT NULL GROUP BY t.id""")
-        c.execute('PRAGMA user_version=2')
+        if 'customer' not in {r['name'] for r in c.execute('PRAGMA table_info(payments)')}:
+            c.execute('ALTER TABLE payments ADD COLUMN customer TEXT')
+        if version < 3:
+            c.execute('PRAGMA user_version=3')
     def automatic():
         while True:
             try:
@@ -192,26 +203,52 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             token=secrets.token_urlsafe(24)
             oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
             for p,q,price,custom in selected:
-                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used) VALUES(?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],p['commission'],custom,int(p['stock'] is not None)))
+                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],p['commission'],custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment']))
             audit(c,'pedido',{'id':oid,'mesa':table})
         return jsonify(ok=True,order_id=oid,tracking=token),201
     replace('create_order',place)
     def tab_total(c,tid):
         return c.execute("SELECT COALESCE(SUM(qty*unit_price),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
     def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=?',(tid,)).fetchone()[0]
+    def customer_accounts(c, tid):
+        return rows(c, '''
+            SELECT o.customer, SUM(i.qty*i.unit_price) AS total,
+                   COALESCE((SELECT SUM(p.amount) FROM payments p
+                             WHERE p.tab_id=o.tab_id AND p.customer=o.customer),0) AS received
+            FROM orders o JOIN order_items i ON i.order_id=o.id
+            WHERE o.tab_id=? AND o.status<>'Cancelado'
+            GROUP BY o.customer ORDER BY MIN(o.id)
+        ''', (tid,))
+
     @protected()
     def state():
         with db() as c:
+            c.execute('BEGIN')
             tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
             for t in tabs:
-                t['orders']=rows(c,'SELECT id,customer,note,status,created_at,cancel_reason FROM orders WHERE tab_id=?',(t['id'],))
-                for o in t['orders']:o['items']=rows(c,'SELECT product_name,qty,unit_price,customization FROM order_items WHERE order_id=?',(o['id'],))
+                t['orders']=rows(c,'SELECT id,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
+                for o in t['orders']:o['items']=rows(c,'SELECT id,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
+                t['people']=customer_accounts(c,t['id'])
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
+                t['unassigned']=t['received']-sum(p['received'] for p in t['people'])
             data=dict(tabs=tabs,alerts=rows(c,'SELECT * FROM alerts WHERE resolved=0 ORDER BY id'),role=session['role'])
-            if session['role']=='admin':
+            if session['role']=='admin' and request.args.get('operacao')!='1':
                 data['products']=rows(c,'SELECT * FROM products ORDER BY id');data['categories']=rows(c,'SELECT * FROM categories ORDER BY position,name')
         return jsonify(data)
     replace('state',state)
+    stages = ('Novo', 'Em preparo', 'Pronto', 'Entregue')
+
+    def update_items(c, oid, status, item_id=None):
+        condition = 'order_id=?'
+        args = (oid,)
+        if item_id is not None:
+            condition += ' AND id=?'
+            args += (item_id,)
+        c.execute(f'''UPDATE order_items SET prep_status=?,
+            prep_started=CASE WHEN ?='Novo' THEN NULL WHEN ?='Em preparo'
+                         THEN COALESCE(prep_started,?) ELSE prep_started END
+            WHERE {condition}''', (status,status,status,now(),*args))
+
     @protected()
     def update_order(oid):
         d=payload();status=d.get('status');reason=str(d.get('reason','')).strip()[:300]
@@ -220,14 +257,42 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             o=c.execute('SELECT o.* FROM orders o JOIN tabs t ON t.id=o.tab_id WHERE o.id=? AND t.closed_at IS NULL',(oid,)).fetchone()
             if not o:return error('Pedido não encontrado',404)
             if o['status']=='Cancelado':return error('Pedido já cancelado')
-            if status=='Cancelado':
+            if d.get('revision',o['revision']) != o['revision']:
+                return error('O pedido mudou em outro dispositivo. Confira a fila.',409)
+            item_id=d.get('item_id')
+            if item_id is not None:
+                item_id=integer(item_id,1)
+                item=c.execute('SELECT * FROM order_items WHERE id=? AND order_id=?',(item_id,oid)).fetchone()
+                if not item:return error('Item não encontrado',404)
+                current=item['prep_status'] or o['status']
+                if status not in stages or stages.index(status)!=stages.index(current)+1:
+                    return error('Etapa inválida para o item',409)
+                c.execute('UPDATE order_items SET prep_status=? WHERE order_id=? AND prep_status IS NULL',
+                          (o['status'],oid))
+                update_items(c,oid,status,item_id)
+                statuses={r[0] for r in c.execute('SELECT prep_status FROM order_items WHERE order_id=?',(oid,))}
+                if statuses=={'Entregue'}:
+                    status='Entregue'
+                elif statuses <= {'Pronto','Entregue'}:
+                    status='Pronto'
+                else:
+                    status='Em preparo'
+            elif status=='Cancelado':
                 if not reason:return error('Informe a justificativa')
                 value=c.execute('SELECT COALESCE(SUM(qty*unit_price),0) FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
                 if paid(c,o['tab_id'])>tab_total(c,o['tab_id'])-value:return error('Há pagamento registrado; cancelamento excede saldo')
+                account=next((p for p in customer_accounts(c,o['tab_id']) if p['customer']==o['customer']),None)
+                if account and account['received']>account['total']-value:
+                    return error('Este cliente já pagou parte deste consumo',409)
                 for i in c.execute('SELECT * FROM order_items WHERE order_id=? AND stock_used=1',(oid,)):
                     c.execute('UPDATE products SET stock=stock+? WHERE id=?',(i['qty'],i['product_id']))
-            elif status not in ('Novo','Em preparo','Pronto','Entregue'):return error('Status inválido')
-            c.execute('UPDATE orders SET status=?,cancel_reason=? WHERE id=?',(status,reason,oid));audit(c,'status',{'pedido':oid,'status':status,'motivo':reason})
+            elif status not in stages:return error('Status inválido')
+            if item_id is None:
+                if d.get('acknowledge') and status=='Em preparo' and o['status']=='Novo':
+                    c.execute("UPDATE order_items SET prep_status='Novo' WHERE order_id=? AND prep_status IS NULL",(oid,))
+                else:
+                    update_items(c,oid,status)
+            c.execute('UPDATE orders SET status=?,cancel_reason=?,revision=revision+1 WHERE id=?',(status,reason,oid));audit(c,'status',{'pedido':oid,'status':status,'motivo':reason})
         return jsonify(ok=True)
     replace('update_order',update_order)
     def payments(d):
@@ -245,17 +310,49 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             if not c.execute('SELECT 1 FROM tabs WHERE id=? AND closed_at IS NULL',(tid,)).fetchone():return error('Comanda não encontrada',404)
-            balance=tab_total(c,tid)-paid(c,tid)
-            entries=payments(d) if balance else []
-            amount=sum(x[1] for x in entries)
-            if amount>balance:return error('Pagamento excede saldo')
-            for method,value in entries:c.execute('INSERT INTO payments(tab_id,method,amount,created_at) VALUES(?,?,?,?)',(tid,method,value,now()))
-            if amount==balance:c.execute('UPDATE tabs SET paid=1,closed_at=?,payment=? WHERE id=?',(now(),'Misto' if len(entries)>1 else (entries[0][0] if entries else ''),tid))
-            audit(c,'pagamento comanda',{'id':tid,'valor':amount})
+            received=paid(c,tid)
+            balance=tab_total(c,tid)-received
+            accounts=customer_accounts(c,tid)
+            customer=d.get('customer')
+            unassigned=received-sum(p['received'] for p in accounts)
+            target=balance
+            if customer is not None:
+                account=next((p for p in accounts if p['customer']==customer),None)
+                if not account:return error('Cliente não encontrado',404)
+                if unassigned:return error('Há pagamento anterior sem cliente identificado. Use o recebimento da mesa.',409)
+                target=account['total']-account['received']
+                if target<=0:return error('O cliente já quitou o consumo',409)
+            if d.get('expected_balance',target)!=target or d.get('expected_received',received)!=received:
+                return error('A comanda mudou em outro dispositivo. Confira os valores.',409)
+            entries=payments(d) if target else []
+            amount=sum(value for _,value in entries)
+            if amount>target:return error('Pagamento excede saldo')
+            allocations=[(p['customer'],p['total']-p['received']) for p in accounts
+                         if p['total']>p['received'] and (customer is None or p['customer']==customer)]
+            if unassigned:
+                allocations=[(None,balance)]
+            for method,value in entries:
+                while value:
+                    name, pending=allocations[0]
+                    part=min(value,pending)
+                    c.execute('INSERT INTO payments(tab_id,method,amount,created_at,customer) VALUES(?,?,?,?,?)',
+                              (tid,method,part,now(),name))
+                    value-=part
+                    if part==pending:
+                        allocations.pop(0)
+                    else:
+                        allocations[0]=(name,pending-part)
+            active=c.execute("SELECT 1 FROM orders WHERE tab_id=? AND status NOT IN ('Entregue','Cancelado')",(tid,)).fetchone()
+            keep_open=d.get('keep_open') or (active and 'expected_balance' in d)
+            if amount==balance and customer is None and not keep_open:
+                methods=[r[0] for r in c.execute('SELECT DISTINCT method FROM payments WHERE tab_id=?',(tid,))]
+                c.execute('UPDATE tabs SET paid=1,closed_at=?,payment=? WHERE id=?',
+                          (now(),'Misto' if len(methods)>1 else (methods[0] if methods else ''),tid))
+            audit(c,'pagamento comanda',{'id':tid,'valor':amount,'cliente':customer})
         return jsonify(ok=True,balance=balance-amount)
     replace('close_tab',close_tab)
     from balcao import register_documents
-    register_documents(app, db, protected, catalog, tab_total, paid)
+    register_documents(app, db, protected, catalog)
     replace('home', app.view_functions['public_menu'])
 
     @protected('admin')
@@ -271,7 +368,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if not n or n in [x['name'] for x in clean]:return error('Nome de adicional vazio ou duplicado')
             clean.append(dict(name=n,price=integer(o.get('price')),group='leite' if o.get('group')=='leite' else 'extra'))
         vals=(name,category,integer(d.get('price')),integer(d.get('team_price')),integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),integer(d.get('commission',0),0,10000))
-        cols='name,category,price,team_price,cost,stock,available,description,image,ingredients,volume,allergens,flavor,options,commission'
+        vals+= (integer(d.get('prep_minutes',0),0,240),str(d.get('equipment','')).strip()[:60])
+        cols='name,category,price,team_price,cost,stock,available,description,image,ingredients,volume,allergens,flavor,options,commission,prep_minutes,equipment'
         with db() as c:
             if not c.execute('SELECT 1 FROM categories WHERE name=?',(category,)).fetchone():return error('Selecione uma categoria existente')
             old=None
