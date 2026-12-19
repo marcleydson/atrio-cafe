@@ -7,7 +7,11 @@
 </style></head>
 <body><header class="menu-art"><img class="logo" src="/static/logo.jpg?v=201" alt="Átrio Café"><small>Seu momento, seu café.</small></header>
 <main><div class="card"><h2>Bem-vindo à Átrio!</h2><p id="tablelabel"></p><label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
-<div id="tracking" class="card" hidden></div><div id="table-menu">
+<section id="tracking" class="card" tabindex="-1" aria-labelledby="tracking-heading" hidden>
+  <h2 id="tracking-heading">Acompanhe seu pedido</h2>
+  <p>O status é atualizado automaticamente nesta página.</p>
+  <div id="tracking-status" aria-live="polite"></div>
+</section><div id="table-menu">
   <nav id="table-categories" class="table-categories" aria-label="Categorias do cardápio" hidden>
     <div class="table-category-options"></div>
   </nav>
@@ -21,4 +25,4 @@
     <p id="quotemsg" role="status"></p>
   </details>
 </footer></main>
-<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=231"></script></body></html>
+<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=232"></script></body></html>
