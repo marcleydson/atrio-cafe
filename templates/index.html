@@ -1,8 +1,18 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Átrio Café — Cardápio</title><link rel="stylesheet" href="/static/style.css?v=230"></head>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Átrio Café — Cardápio</title><link rel="stylesheet" href="/static/style.css?v=230"><style>
+.table-categories{position:sticky;top:0;z-index:2;background:#f4efe7;padding:.45rem 0;border-bottom:1px solid #ddd1c2}
+.table-category-options{display:flex;overflow-x:auto;gap:.4rem;padding:.1rem .2rem .25rem}
+.table-category-options button{flex:none;white-space:nowrap}
+.table-category-options button[aria-pressed=true]{background:#68472f;color:#fff;border-color:#68472f}
+</style></head>
 <body><header class="menu-art"><img class="logo" src="/static/logo.jpg?v=201" alt="Átrio Café"><small>Seu momento, seu café.</small></header>
 <main><div class="card"><h2>Bem-vindo à Átrio!</h2><p id="tablelabel"></p><label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
-<div id="tracking" class="card" hidden></div><div id="menu"></div><div class="card"><h2>Seu pedido <span id="count" class="muted"></span></h2><div id="cart"></div><label>Observações <textarea id="note" maxlength="300"></textarea></label><div class="total"><strong>Total</strong><strong id="total">R$ 0,00</strong></div><button id="send" class="primary">Confirmar pedido</button><p id="message" role="status"></p></div>
+<div id="tracking" class="card" hidden></div><div id="table-menu">
+  <nav id="table-categories" class="table-categories" aria-label="Categorias do cardápio" hidden>
+    <div class="table-category-options"></div>
+  </nav>
+  <div id="menu"></div>
+</div><div class="card"><h2>Seu pedido <span id="count" class="muted"></span></h2><div id="cart"></div><label>Observações <textarea id="note" maxlength="300"></textarea></label><div class="total"><strong>Total</strong><strong id="total">R$ 0,00</strong></div><button id="send" class="primary">Confirmar pedido</button><p id="message" role="status"></p></div>
 <footer class="imperio-footer">
   <p>Tatuagem e piercing · <a href="https://www.instagram.com/imperio_arts/" target="_blank" rel="noopener">@imperio_arts</a></p>
   <details><summary>Pedir orçamento</summary>
@@ -11,4 +21,4 @@
     <p id="quotemsg" role="status"></p>
   </details>
 </footer></main>
-<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=230"></script></body></html>
+<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=231"></script></body></html>
