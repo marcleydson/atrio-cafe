@@ -12,7 +12,19 @@ if(b.dataset.add){let p=products.find(x=>x.id==b.dataset.add),chosen=[...b.close
 if(b.dataset.reset) b.closest('article').querySelectorAll('[data-option]').forEach(x=>x.checked=false);
 if(b.dataset.plus!==undefined){let i=cart[+b.dataset.plus];i.qty=Math.min(20,i.qty+1);render()}
 if(b.dataset.minus!==undefined){let i=cart[+b.dataset.minus];if(--i.qty===0)cart.splice(+b.dataset.minus,1);render()}
-if(b.dataset.alert){await api('/api/alerts','POST',{table,table_code,name:$('customer').value,kind:b.dataset.alert,message:$('idea').value});$('alertmsg').textContent='Solicitação enviada ao balcão.';alert('Solicitação enviada.')}
+if(b.dataset.alert){
+  const kind=b.dataset.alert;
+  const quote=kind==='Tatuagem'||kind==='Piercing';
+  const status=$(quote?'quotemsg':'alertmsg');
+  status.textContent='';
+  b.disabled=true;
+  try{
+    await api('/api/alerts','POST',{table,table_code,name:$('customer').value,kind,message:quote?$('idea').value:''});
+    status.textContent='Solicitação enviada ao balcão.';
+    if(quote)$('idea').value='';
+  }catch(err){status.textContent=err.message}
+  finally{b.disabled=false}
+}
 }catch(err){alert(err.message)}});
 $('sticky').onclick=()=>$('cart').scrollIntoView({behavior:'smooth'});
 $('send').onclick=async()=>{let b=$('send');b.disabled=true;try{let items=cart.map(({id,qty,options})=>({id,qty,options}));let d=await api(team?'/api/team/consume':'/api/orders','POST',team?{items}:{table,table_code,name:$('customer').value,note:$('note').value,items});cart=[];render();$('message').textContent=team?'Consumo registrado.':'Pedido '+d.order_id+' recebido!';if(team)await statement();else{tokens.push(d.tracking);localStorage.setItem('atrio-tracking-'+table,JSON.stringify(tokens));track()};await load()}catch(e){$('message').textContent=e.message}finally{b.disabled=false}};

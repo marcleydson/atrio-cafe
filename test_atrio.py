@@ -18,6 +18,7 @@ class Fluxos(unittest.TestCase):
         self.assertEqual(logo.status_code,200)
         self.assertEqual(logo.mimetype,'image/jpeg')
         self.assertTrue(logo.data.startswith(b'\xff\xd8'))
+        logo.close()
         self.assertEqual(client.post('/api/login',json={'password':'SenhaErradaç'}).status_code,401)
 
     def test_fluxo_completo(self):
@@ -86,7 +87,40 @@ class Fluxos(unittest.TestCase):
         self.assertEqual(client.get('/cardapio').status_code,200)
         with app.db() as c:
             self.assertEqual(c.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],2)
+            self.assertEqual(c.execute('PRAGMA user_version').fetchone()[0],3)
         self.assertTrue(list((Path(tmp.name)/'backups').glob('antes-v2-*.db')))
+
+    def test_pagamento_individual_e_revisao_em_dois_paineis(self):
+        first, second, guest = (app.app.test_client() for _ in range(3))
+        for panel in (first, second):
+            self.assertEqual(panel.post('/api/login', json={'password': 'TesteSeguro123'}).status_code, 200)
+
+        for name in ('Ana', 'Beto'):
+            result = guest.post('/api/orders', json={
+                'table': 7, 'name': name, 'items': [{'id': 2, 'qty': 1}],
+            })
+            self.assertEqual(result.status_code, 201)
+
+        state = first.get('/api/admin/state?operacao=1').json
+        self.assertNotIn('products', state)
+        table = next(tab for tab in state['tabs'] if tab['table_no'] == 7)
+        ana = table['people'][0]
+        path = f"/api/admin/tabs/{table['id']}/close"
+        payment = {
+            'customer': 'Ana', 'expected_balance': ana['total'], 'expected_received': 0,
+            'payments': [{'method': 'Pix', 'amount': ana['total']}],
+        }
+        self.assertEqual(first.post(path, json=payment).status_code, 200)
+        self.assertEqual(second.post(path, json=payment).status_code, 409)
+        receipt = first.get(f"/balcao/comandas/{table['id']}/recibo?cliente=Ana")
+        self.assertEqual(receipt.status_code, 200)
+        self.assertNotIn('Beto', receipt.get_data(as_text=True))
+
+        order = table['orders'][0]
+        order_path = f"/api/admin/orders/{order['id']}"
+        change = {'status': 'Em preparo', 'revision': order['revision'],
+                  'item_id': order['items'][0]['id']}
+        self.assertEqual(first.patch(order_path, json=change).status_code, 200)
+        self.assertEqual(second.patch(order_path, json=change).status_code, 409)
 
 if __name__=='__main__': unittest.main()

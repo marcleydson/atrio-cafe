@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cardápio | Átrio Café</title>
   <meta name="description" content="Confira o cardápio do Átrio Café.">
-  <link rel="stylesheet" href="./static/style.css">
+  <link rel="stylesheet" href="./static/style.css?v=230">
   <style>
     .category-nav{display:flex;flex-wrap:wrap;gap:.6rem;margin:1rem 0}
     .category-nav a{display:inline-block;border:1px solid currentColor;border-radius:1rem;padding:.35rem .65rem}
@@ -16,7 +16,7 @@
   </style>
 </head>
 <body>
-<header><img class="logo" src="./static/logo.jpg" alt="Átrio Café"><h1>Cardápio</h1></header>
+<header class="menu-art"><img class="logo" src="./static/logo.jpg" alt="Átrio Café"><h1>Cardápio</h1></header>
 <main>
   {% set categories = products | map(attribute='category') | unique(case_sensitive=true) | list %}
   <nav class="category-nav" aria-label="Categorias">
@@ -44,6 +44,9 @@
     {% endfor %}
   </section>
   {% else %}<p>Cardápio indisponível no momento.</p>{% endfor %}
+  <footer class="imperio-footer">
+    <p>Tatuagem e piercing · <a href="https://www.instagram.com/imperio_arts/" target="_blank" rel="noopener">Orçamentos no Instagram @imperio_arts</a></p>
+  </footer>
 </main>
 </body>
 </html>
