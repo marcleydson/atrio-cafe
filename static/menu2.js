@@ -58,10 +58,66 @@ if(b.dataset.alert){
 }
 }catch(err){alert(err.message)}});
 $('sticky').onclick=()=>$('cart').scrollIntoView({behavior:'smooth'});
-$('send').onclick=async()=>{let b=$('send');b.disabled=true;try{let items=cart.map(({id,qty,options})=>({id,qty,options}));let d=await api(team?'/api/team/consume':'/api/orders','POST',team?{items}:{table,table_code,name:$('customer').value,note:$('note').value,items});cart=[];render();$('message').textContent=team?'Consumo registrado.':'Pedido '+d.order_id+' recebido!';if(team)await statement();else{tokens.push(d.tracking);localStorage.setItem('atrio-tracking-'+table,JSON.stringify(tokens));track()};await load()}catch(e){$('message').textContent=e.message}finally{b.disabled=false}};
-let tokens=[];async function track(){let found=await Promise.all(tokens.map(t=>api('/api/tracking/'+t).catch(()=>null)));$('tracking').hidden=!found.some(Boolean);$('tracking').innerHTML='<h2>Seus pedidos</h2>'+found.filter(Boolean).map(o=>'<p>#'+o.id+' — '+safe(o.status)+(o.paid?' · Comanda encerrada':'')+'</p>').join('')}
+const orderStatuses = new Map();
+const trackingStorage = 'atrio-tracking-' + table;
+let tokens = [];
+let trackingRequest;
+
+$('send').onclick = async () => {
+  const button = $('send');
+  const message = $('message');
+  button.disabled = true;
+  message.textContent = '';
+  try {
+    const items = cart.map(({id,qty,options}) => ({id,qty,options}));
+    const order = await api(team ? '/api/team/consume' : '/api/orders', 'POST',
+      team ? {items} : {table,table_code,name:$('customer').value,note:$('note').value,items});
+    cart = [];
+    render();
+    if (team) {
+      message.textContent = 'Consumo registrado.';
+      await statement();
+    } else {
+      message.textContent = 'Pedido #' + order.order_id + ' recebido!';
+      tokens.push(order.tracking);
+      orderStatuses.set(order.tracking, {id:order.order_id,status:'Novo'});
+      showTracking();
+      const tracking = $('tracking');
+      tracking.focus({preventScroll:true});
+      tracking.scrollIntoView({block:'start'});
+      try { localStorage.setItem(trackingStorage, JSON.stringify(tokens)); } catch {}
+      track();
+    }
+    await load();
+  } catch (error) {
+    if (!message.textContent) message.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+
+function showTracking() {
+  const tracking = $('tracking');
+  const orders = tokens.slice().reverse().map(token => orderStatuses.get(token)).filter(Boolean);
+  tracking.hidden = !orders.length;
+  const statusList = $('tracking-status');
+  const content = orders.map(order => {
+    const status = order.status === 'Novo' ? 'Recebido · aguardando preparo' : order.status;
+    return `<p><strong>Pedido #${safe(order.id)}</strong> · ${safe(status)}${order.paid ? ' · Comanda encerrada' : ''}</p>`;
+  }).join('');
+  if (statusList.innerHTML !== content) statusList.innerHTML = content;
+}
+
+function track() {
+  if (trackingRequest || !tokens.length) return;
+  trackingRequest = Promise.all(tokens.map(async token => {
+    const order = await api('/api/tracking/' + token).catch(() => null);
+    if (order) orderStatuses.set(token, order);
+  })).then(showTracking).finally(() => { trackingRequest = null; });
+}
+
 async function statement(){let s=await api('/api/team/statement');$('statement').innerHTML=`<h2>Meu extrato</h2><p>Acerto: sexta-feira, ${safe(s.next_friday)}</p><p>Consumo: ${money(s.total)} · Pago: ${money(s.received)}</p><h3>Saldo: ${money(s.balance)}</h3>`+s.entries.map(i=>`<p>${safe(i.created_at.slice(0,10))} · ${i.qty} × ${safe(i.name)} — ${money(i.qty*i.unit_price)}</p>`).join('')+s.payments.map(p=>`<p>Pagamento · ${safe(p.method)} · ${money(p.amount)}</p>`).join('')}
 if(team){api('/api/members').then(ms=>$('member').innerHTML=ms.map(m=>`<option value="${m.id}">${safe(m.name)}</option>`).join(''));
 $('teamEnter').onclick=async()=>{try{await api('/api/team/login','POST',{id:+$('member').value,pin:$('pin').value});$('pin').value='';await load();await statement();$('teamlogin').hidden=true;$('teamcontent').hidden=false}catch(e){$('loginmsg').textContent=e.message}};
 $('exit').onclick=async()=>{await api('/api/logout','POST',{});location.reload()};
-}else{$('tablelabel').textContent=table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{tokens=JSON.parse(localStorage.getItem('atrio-tracking-'+table)||'[]')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000)}
+}else{$('tablelabel').textContent=table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{const saved=JSON.parse(localStorage.getItem(trackingStorage)||'[]');if(Array.isArray(saved))tokens=saved.filter(token=>typeof token==='string')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000)}
