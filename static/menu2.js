@@ -61,7 +61,7 @@ $('sticky').onclick=()=>$('cart').scrollIntoView({behavior:'smooth'});
 const orderStatuses = new Map();
 const trackingStorage = 'atrio-tracking-' + table;
 let tokens = [];
-let trackingRequest;
+const pendingTracking = new Set();
 
 $('send').onclick = async () => {
   const button = $('send');
@@ -108,16 +108,33 @@ function showTracking() {
   if (statusList.innerHTML !== content) statusList.innerHTML = content;
 }
 
+async function refreshOrderStatus(token) {
+  if (pendingTracking.has(token)) return;
+  pendingTracking.add(token);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch('/api/tracking/' + encodeURIComponent(token), {
+      cache:'no-store', signal:controller.signal
+    });
+    if (!response.ok) return;
+    orderStatuses.set(token, await response.json());
+    showTracking();
+  } catch {
+    // Keep the last visible status until the next successful check.
+  } finally {
+    clearTimeout(timeout);
+    pendingTracking.delete(token);
+  }
+}
+
 function track() {
-  if (trackingRequest || !tokens.length) return;
-  trackingRequest = Promise.all(tokens.map(async token => {
-    const order = await api('/api/tracking/' + token).catch(() => null);
-    if (order) orderStatuses.set(token, order);
-  })).then(showTracking).finally(() => { trackingRequest = null; });
+  if (document.visibilityState !== 'visible') return;
+  for (const token of tokens) refreshOrderStatus(token);
 }
 
 async function statement(){let s=await api('/api/team/statement');$('statement').innerHTML=`<h2>Meu extrato</h2><p>Acerto: sexta-feira, ${safe(s.next_friday)}</p><p>Consumo: ${money(s.total)} · Pago: ${money(s.received)}</p><h3>Saldo: ${money(s.balance)}</h3>`+s.entries.map(i=>`<p>${safe(i.created_at.slice(0,10))} · ${i.qty} × ${safe(i.name)} — ${money(i.qty*i.unit_price)}</p>`).join('')+s.payments.map(p=>`<p>Pagamento · ${safe(p.method)} · ${money(p.amount)}</p>`).join('')}
 if(team){api('/api/members').then(ms=>$('member').innerHTML=ms.map(m=>`<option value="${m.id}">${safe(m.name)}</option>`).join(''));
 $('teamEnter').onclick=async()=>{try{await api('/api/team/login','POST',{id:+$('member').value,pin:$('pin').value});$('pin').value='';await load();await statement();$('teamlogin').hidden=true;$('teamcontent').hidden=false}catch(e){$('loginmsg').textContent=e.message}};
 $('exit').onclick=async()=>{await api('/api/logout','POST',{});location.reload()};
-}else{$('tablelabel').textContent=table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{const saved=JSON.parse(localStorage.getItem(trackingStorage)||'[]');if(Array.isArray(saved))tokens=saved.filter(token=>typeof token==='string')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000)}
+}else{$('tablelabel').textContent=table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{const saved=JSON.parse(localStorage.getItem(trackingStorage)||'[]');if(Array.isArray(saved))tokens=saved.filter(token=>typeof token==='string')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000);document.addEventListener('visibilitychange',track);window.addEventListener('pageshow',track);window.addEventListener('focus',track)}
