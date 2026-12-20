@@ -1,0 +1,14 @@
+Átrio Café | Checkout PagBank da Império | piloto exclusivo para testes
+
+Complemento do projeto marcleydson/atrio-cafe 2.3 de referência 5ef51ebfffab3e81e4502407426584d7b1f594a7. Compatível em desenho com o painel em avaliação. Não contém o projeto completo. Não publicar na instância de atendimento.
+
+1. Criar cópia isolada do projeto. Colocar pagbank_teste.py e test_pagbank.py junto a app.py e o arquivo JS dentro de static. Instalar as dependências do projeto, incluindo waitress. Rodar python -m unittest test_pagbank.
+2. Usar domínio HTTPS de homologação separado e credenciais exclusivas. Definir SECRET_KEY aleatória de pelo menos 32 caracteres, ADMIN_PASSWORD de teste com pelo menos 8, PAGBANK_TEST_ORIGIN igual à origem HTTPS pública de teste sem caminho e PAGBANK_SANDBOX_TOKEN no cofre de segredos do serviço. Nunca inserir chaves no código ou no chat. Usar apenas dados fictícios. Iniciar com python pagbank_teste.py em processo novo. O piloto usa simulacao/sandbox.sqlite, que deve ficar fora do controle de versão. Não usar dados de clientes, tokens reais nem cartões reais.
+3. Emitir QR da mesa pelo servidor de teste. Pedir pelo celular, marcar todos os itens entregues no painel e conferir o saldo. O link abre o checkout em outra aba. Simular Pix e crédito separadamente, incluindo falha e notificação repetida. A rota POST /pb/evento precisa estar acessível. O evento apenas inicia consulta autenticada ao pedido. A rota /pb/retorno nunca dá baixa. Voltar à aba da mesa e verificar comanda encerrada, caixa, recibo e relatório.
+4. Este piloto opera uma cobrança por vez. Durante espera ou divergência bloqueia novas vendas e alterações administrativas na instância de teste. Em caso de falha interromper o piloto e conferir manualmente no Sandbox. Para reiniciar, arquivar a pasta simulacao com o processo parado e iniciar outra base de ensaio. Nunca reaproveitar esta configuração em produção.
+5. Antes de uso real faltam ensaios integrados com Flask e PagBank, validação de assinatura dos eventos conforme especificação vigente, tratamento de expiração, novas tentativas e estornos, conciliação e alertas de divergência, isolamento de bloqueios por comanda e testes simultâneos de caixa e cliente. Conferir identificação da Império, tarifas e habilitações. Solicitar homologação. Não basta trocar o token.
+Referências
+https://developer.pagbank.com.br/reference/criar-checkout
+https://developer.pagbank.com.br/reference/webhooks-checkout
+https://developer.pagbank.com.br/reference/validacao-de-autenticidade
+https://developer.pagbank.com.br/docs/solicitar-homologacao
