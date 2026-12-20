@@ -1,5 +1,33 @@
 """Piloto isolado do Checkout PagBank. Nunca usa o banco operacional."""
 import os, re, json, secrets, sqlite3
+from urllib.error import HTTPError, URLError
+
+class CheckoutError(Exception):
+    pass
+
+def diagnose(e):
+    # Somente códigos e campos conhecidos. Não registrar corpo, cabeçalhos ou URL.
+    if isinstance(e, HTTPError):
+        label = 'HTTP '+str(e.code)
+        try:
+            errors=json.loads(e.read(32768)).get('error_messages', [])
+            fields={'reference_id','expiration_date','items','quantity','name','unit_amount',
+                    'payment_methods','payment_notification_urls','redirect_url','return_url',
+                    'customer','customer_modifiable','type','authorization','notification_urls'}
+            for err in errors[:3]:
+                code=str(err.get('code',''))
+                if re.fullmatch('[0-9]{1,8}',code):label+=' código '+code
+                for field in re.findall('[a-z_]+',str(err.get('parameter_name','')).lower()):
+                    if field in fields:label+=' '+field
+        except Exception:
+            pass
+        return label
+    if isinstance(e,CheckoutError):return str(e)
+    if isinstance(e,TimeoutError):return 'TEMPO_ESGOTADO'
+    if isinstance(e,URLError):return 'CONEXAO'
+    if isinstance(e,(UnicodeError,json.JSONDecodeError)):return 'RESPOSTA_INVALIDA'
+    return 'ERRO_INTERNO'
+
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -16,10 +44,14 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 def bank(path, body=None):
+    token=os.environ['PAGBANK_SANDBOX_TOKEN'].strip()
+    if token.lower().startswith('bearer '):token=token[7:].strip()
+    if not token or not token.isascii() or not token.isprintable() or ' ' in token:
+        raise CheckoutError('FORMATO_TOKEN')
     req=Request('https://sandbox.api.pagseguro.com/'+path,
         data=json.dumps(body).encode() if body else None,
         headers={'Content-Type':'application/json','Accept':'application/json',
-                 'Authorization':'Bearer '+os.environ['PAGBANK_SANDBOX_TOKEN']})
+                 'Authorization':'Bearer '+token})
     with build_opener(NoRedirect()).open(req,timeout=10) as f:
         return json.load(f)
 
@@ -52,14 +84,17 @@ def reserve(c,tid,expected,ts):
 def checkout(ref,value,origin,ts,table):
     end=datetime.fromtimestamp(ts+900,timezone(timedelta(hours=-3)))
     result=bank('checkouts',dict(reference_id=ref,expiration_date=end.isoformat(),
-        items=[dict(name='Átrio Café - Mesa '+str(table),quantity=1,unit_amount=value)],
+        items=[dict(reference_id=ref,name='Átrio Café - Mesa '+str(table),quantity=1,unit_amount=value)],
         payment_methods=[dict(type='PIX'),dict(type='CREDIT_CARD')],
         payment_notification_urls=[origin+'/pb/evento'],
         redirect_url=origin+'/pb/retorno'))
-    link=next(x['href'] for x in result['links'] if x['rel']=='PAY')
+    links=result.get('links') if isinstance(result,dict) else None
+    if not isinstance(links,list):raise CheckoutError('SEM_LINKS')
+    link=next((x.get('href') for x in links if isinstance(x,dict) and x.get('rel')=='PAY'),None)
+    if not isinstance(link,str) or not link:raise CheckoutError('SEM_PAY')
     u=urlsplit(link)
-    if u.scheme!='https' or not u.hostname or not u.hostname.endswith(('.pagbank.com.br','.pagseguro.com','.pagseguro.uol.com.br')):
-        raise ValueError('Link inválido')
+    if u.username is not None or u.scheme!='https' or not u.hostname or not u.hostname.endswith(('.pagbank.com.br','.pagseguro.com','.pagseguro.uol.com.br')):
+        raise CheckoutError('LINK_RECUSADO')
     return link
 
 def confirm(c,ref,order,stamp):
@@ -133,14 +168,20 @@ def setup():
             tid=o[0]
             info=snapshot(c,tid)
             if not info:return jsonify(error='Aguarde a entrega de todos os pedidos ou confira se a mesa já foi encerrada.'),409
-            if 'amount' not in d:return jsonify(info)
+            if 'amount' not in d:
+                current=active(c,tid)
+                if current and (current['state']!='pending' or current['until_ts']<=ts):
+                    return jsonify(error='Comanda em conferência. Não repita a cobrança. Consulte o Sandbox.'),409
+                return jsonify(info)
             ref,link=reserve(c,tid,d['amount'],ts)
         if not link:
             try:
                 link=checkout(ref,info['amount'],origin,ts,info['table'])
-            except Exception:
+            except Exception as exc:
+                reason=diagnose(exc)
+                app.logger.warning('PB_SANDBOX /checkouts %s',reason)
                 with db() as c:c.execute("UPDATE pb_test SET state='review' WHERE ref=? AND state='creating'",(ref,))
-                return jsonify(error='Não foi possível confirmar a criação. Confira no Sandbox.'),502
+                return jsonify(error='Simulação · '+reason+'. Confira o Sandbox antes de tentar novamente.'),502
             with db() as c:
                 if not c.execute("UPDATE pb_test SET state='pending',link=? WHERE ref=? AND state='creating'",(link,ref)).rowcount:abort(409)
         return jsonify(link=link)
