@@ -6,7 +6,6 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from functools import wraps
 from flask import request, jsonify, session, render_template, abort, make_response
-from werkzeug.security import generate_password_hash, check_password_hash
 
 METHODS = ('Pix','Dinheiro','Crédito','Débito')
 def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
@@ -55,8 +54,6 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)'
         ]: c.execute(sql)
         c.execute('INSERT OR IGNORE INTO categories(name,position) SELECT category,MIN(id) FROM products GROUP BY category')
-        for name in ('Belle','Brisa','Milena','Marcley'):
-            c.execute('INSERT OR IGNORE INTO members(name) VALUES(?)',(name,))
         if version<2:
             c.execute("""INSERT INTO payments(tab_id,method,amount,created_at)
                 SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price),0),t.closed_at
@@ -87,13 +84,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def audit(c,action,details):
         actor=session.get('role') or ('Equipe '+str(session['member']) if session.get('member') else 'Cliente')
         c.execute('INSERT INTO audit(actor,action,details,created_at) VALUES(?,?,?,?)',(actor,action,json.dumps(details,ensure_ascii=False),now()))
-    def protected(role='staff'):
+    def protected(role='admin'):
         def deco(fn):
             @wraps(fn)
             def wrapper(*a,**kw):
                 r=session.get('role')
-                if r not in ('admin','staff'): return error('Acesso não autorizado',401)
-                if role=='admin' and r!='admin': return error('Permissão administrativa necessária',403)
+                if r!='admin': return error('Acesso não autorizado',401)
                 return fn(*a,**kw)
             return wrapper
         return deco
@@ -150,10 +146,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def login():
         if not allow_login(('panel',request.remote_addr)):return error('Tente novamente em cinco minutos',429)
         pwd=str(payload().get('password',''))
-        with db() as c:
-            s=c.execute("SELECT value FROM settings WHERE key='staff_password'").fetchone()
         if admin_password and secrets.compare_digest(pwd.encode('utf-8'),admin_password.encode('utf-8')): role='admin'
-        elif s and check_password_hash(s[0],pwd):role='staff'
         elif not admin_password:return error('Servidor iniciado sem senha administrativa. Encerre o servidor e abra INICIAR.bat.',503)
         else:return error('Senha incorreta',401)
         attempts.pop(('panel',request.remote_addr),None)
@@ -203,7 +196,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             token=secrets.token_urlsafe(24)
             oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
             for p,q,price,custom in selected:
-                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],p['commission'],custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment']))
+                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment']))
             audit(c,'pedido',{'id':oid,'mesa':table})
         return jsonify(ok=True,order_id=oid,tracking=token),201
     replace('create_order',place)
@@ -232,6 +225,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
                 t['unassigned']=t['received']-sum(p['received'] for p in t['people'])
             data=dict(tabs=tabs,alerts=rows(c,'SELECT * FROM alerts WHERE resolved=0 ORDER BY id'),role=session['role'])
+            if os.environ.get('ATRIO_TEST')=='1' and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
+                data['sandbox']=rows(c,"SELECT t.table_no, p.state FROM pb_test p JOIN tabs t ON t.id=p.tid WHERE p.state IN ('creating','pending','review')")
             if session['role']=='admin' and request.args.get('operacao')!='1':
                 data['products']=rows(c,'SELECT * FROM products ORDER BY id');data['categories']=rows(c,'SELECT * FROM categories ORDER BY position,name')
         return jsonify(data)
@@ -367,7 +362,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             n=str(o.get('name','')).strip()[:80]
             if not n or n in [x['name'] for x in clean]:return error('Nome de adicional vazio ou duplicado')
             clean.append(dict(name=n,price=integer(o.get('price')),group='leite' if o.get('group')=='leite' else 'extra'))
-        vals=(name,category,integer(d.get('price')),integer(d.get('team_price')),integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),integer(d.get('commission',0),0,10000))
+        vals=(name,category,integer(d.get('price')),integer(d.get('team_price',d.get('price'))),integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),0)
         vals+= (integer(d.get('prep_minutes',0),0,240),str(d.get('equipment','')).strip()[:60])
         cols='name,category,price,team_price,cost,stock,available,description,image,ingredients,volume,allergens,flavor,options,commission,prep_minutes,equipment'
         with db() as c:
@@ -411,96 +406,24 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def resolve(aid):
         with db() as c:c.execute('UPDATE alerts SET resolved=1 WHERE id=?',(aid,));audit(c,'alerta resolvido',{'id':aid})
         return jsonify(ok=True)
-    @app.get('/equipe')
-    def team_page():return render_template('team.html')
-    @app.get('/api/members')
-    def members():
-        with db() as c:return jsonify(rows(c,'SELECT id,name FROM members ORDER BY id'))
-    @app.post('/api/team/login')
-    def team_login():
-        d=payload(); mid=integer(d.get('id'),1)
-        if not allow_login(('team',request.remote_addr,mid)):return error('Tente novamente em cinco minutos',429)
-        with db() as c:r=c.execute('SELECT * FROM members WHERE id=?',(mid,)).fetchone()
-        if not r or not r['pin'] or not check_password_hash(r['pin'],str(d.get('pin',''))):return error('PIN inválido ou não cadastrado',401)
-        session.clear();session['member']=mid;return jsonify(ok=True)
-    def member_required(fn):
-        @wraps(fn)
-        def w(*a,**k):
-            if not session.get('member'):return error('Entre com seu PIN',401)
-            return fn(*a,**k)
-        return w
-    @app.get('/api/team/products')
-    @member_required
-    def team_menu():return menu(True)
-    @app.post('/api/team/consume')
-    @member_required
-    def consume():
-        with db() as c:
-            c.execute('BEGIN IMMEDIATE')
-            for p,q,price,custom in selection(c,payload().get('items'),True):
-                c.execute('INSERT INTO consumption(member_id,product_id,name,qty,unit_price,unit_cost,customization,created_at) VALUES(?,?,?,?,?,?,?,?)',(session['member'],p['id'],p['name'],q,price,p['cost'],custom,now()))
-            audit(c,'consumo',{'member':session['member']})
-        return jsonify(ok=True)
-    def statement(c,mid):
-        entries=rows(c,'SELECT * FROM consumption WHERE member_id=? ORDER BY id DESC',(mid,))
-        pay=rows(c,'SELECT method,amount,created_at FROM payments WHERE member_id=? ORDER BY id DESC',(mid,))
-        total=sum(x['qty']*x['unit_price'] for x in entries);received=sum(x['amount'] for x in pay)
-        today=datetime.now().date();friday=today+timedelta(days=(4-today.weekday())%7)
-        start=friday-timedelta(days=6)
-        weekly=sum(x['qty']*x['unit_price'] for x in entries if str(start)<=x['created_at'][:10]<=str(friday))
-        weekly_paid=sum(x['amount'] for x in pay if str(start)<=x['created_at'][:10]<=str(friday))
-        return dict(entries=entries,payments=pay,total=total,received=received,balance=total-received,next_friday=str(friday),week_start=str(start),weekly_consumption=weekly,weekly_received=weekly_paid)
-    @app.get('/api/team/statement')
-    @member_required
-    def own_statement():
-        with db() as c:
-            s=statement(c,session['member'])
-            for e in s['entries']:e.pop('unit_cost',None)
-            return jsonify(s)
-    @app.get('/api/admin/members')
-    @protected('admin')
-    def all_members():
-        with db() as c:return jsonify([dict(m,**statement(c,m['id'])) for m in rows(c,'SELECT id,name FROM members')])
-    @app.post('/api/admin/members/<int:mid>')
-    @protected('admin')
-    def manage_member(mid):
-        d=payload()
-        with db() as c:
-            if not c.execute('SELECT 1 FROM members WHERE id=?',(mid,)).fetchone():return error('Pessoa inexistente',404)
-            if 'pin' in d:
-                pin=str(d['pin'])
-                if not pin.isdigit() or not 4<=len(pin)<=8:return error('PIN de 4 a 8 dígitos')
-                c.execute('UPDATE members SET pin=? WHERE id=?',(generate_password_hash(pin),mid))
-                audit(c,'PIN alterado',{'id':mid})
-            else:
-                for method,amount in payments(d):c.execute('INSERT INTO payments(member_id,method,amount,created_at) VALUES(?,?,?,?)',(mid,method,amount,now()))
-                audit(c,'acerto equipe',{'id':mid})
-        return jsonify(ok=True)
-    @app.post('/api/admin/staff')
-    @protected('admin')
-    def staff():
-        pwd=str(payload().get('password',''))
-        if len(pwd)<8:return error('Senha precisa de pelo menos 8 caracteres')
-        with db() as c:c.execute("INSERT OR REPLACE INTO settings VALUES('staff_password',?)",(generate_password_hash(pwd),));audit(c,'senha atendente alterada',{})
-        return jsonify(ok=True)
     @protected('admin')
     def report():
         period=request.args.get('day',now()[:10])
         if len(period) not in (7,10):return error('Data inválida')
         with db() as c:
-            pay=rows(c,'SELECT method,SUM(amount) total FROM payments WHERE substr(created_at,1,?)=? GROUP BY method',(len(period),period))
-            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost,SUM(qty*unit_price*commission/10000) commission FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(o.created_at,1,?)=? GROUP BY product_name""",(len(period),period))
-            team=rows(c,'SELECT name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost FROM consumption WHERE substr(created_at,1,?)=? GROUP BY name',(len(period),period))
+            c.execute('BEGIN')
+            pay=rows(c,"SELECT method,SUM(amount) total FROM payments WHERE substr(datetime(created_at,'-3 hours'),1,?)=? GROUP BY method ORDER BY total DESC",(len(period),period))
+            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(datetime(o.created_at,'-3 hours'),1,?)=? GROUP BY product_name""",(len(period),period))
             cash=rows(c,'SELECT * FROM cash_closings WHERE substr(day,1,?)=?',(len(period),period))
-            sources=rows(c,"SELECT CASE WHEN member_id IS NULL THEN 'Clientes' ELSE 'Equipe' END source,SUM(amount) total FROM payments WHERE substr(created_at,1,?)=? GROUP BY source",(len(period),period))
-            return jsonify(payments=pay,items=items,team=team,cash=cash,sources=sources)
+            return jsonify(payments=pay,items=items,cash=cash)
     replace('report',report)
     @app.post('/api/admin/cash')
     @protected('admin')
     def cash():
         d=payload();day=str(d.get('day',''));datetime.strptime(day,'%Y-%m-%d')
         with db() as c:
-            expected=c.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE method='Dinheiro' AND substr(created_at,1,10)=?",(day,)).fetchone()[0]
+            c.execute('BEGIN IMMEDIATE')
+            expected=c.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE method='Dinheiro' AND date(created_at,'-3 hours')=?",(day,)).fetchone()[0]
             c.execute('INSERT INTO cash_closings(day,expected,counted,note,created_at) VALUES(?,?,?,?,?)',(day,expected,integer(d.get('counted')),str(d.get('note',''))[:500],now()))
             audit(c,'fechamento caixa',{'dia':day})
         return jsonify(ok=True)
@@ -529,3 +452,4 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             link += '?qr=' + table_code(table)
         return Response(qrcode.make(link,image_factory=SvgPathImage).to_string(),
                         mimetype='image/svg+xml', headers={'Cache-Control':'no-store'})
+
