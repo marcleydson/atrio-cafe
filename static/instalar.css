@@ -1,0 +1,18 @@
+#login{width:min(390px,calc(100% - 32px));margin:clamp(24px,10vh,110px) auto;padding:26px;border-radius:22px}
+#login .signature{display:flex;gap:14px;align-items:center;text-align:left;font-size:26px;margin-bottom:28px}
+#login .signature img{border-radius:14px}
+#login .signature small{margin-top:4px}
+#login h2{font:normal 25px Georgia,serif}
+#login #password,#login #enter{min-height:48px;font-size:16px}
+#login #enter{width:100%}
+.install-guide{border-top:1px solid #e8dfd4;margin-top:18px;color:#594b42;font-size:14px;line-height:1.55}
+.install-guide summary{padding:16px 0 4px;color:#70492e;list-style:none;display:flex;align-items:center;gap:10px}
+.install-guide summary::-webkit-details-marker{display:none}
+.install-guide summary::after{content:'+';font-size:20px;margin-left:auto}
+.install-guide[open] summary::after{content:'−'}
+.install-guide p{margin:10px 0}
+.install-guide button{margin:10px 0;width:100%}
+@media(display-mode:standalone){
+  .install-guide{display:none}
+  .workspace{padding-bottom:calc(32px + env(safe-area-inset-bottom))}
+}

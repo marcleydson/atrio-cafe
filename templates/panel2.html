@@ -1,9 +1,24 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Átrio Café — Painel</title><link rel="stylesheet" href="/static/style.css?v=230">
-<link rel="stylesheet" href="/static/gestao.css?v=310"></head>
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Átrio Gestão</title>
+<meta name="theme-color" content="#211e1b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Átrio Gestão">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="/static/gestao.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/gestao-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/gestao-192.png">
+<link rel="stylesheet" href="/static/style.css?v=230">
+<link rel="stylesheet" href="/static/gestao.css?v=310"><link rel="stylesheet" href="/static/instalar.css"></head>
 <body><main>
-<section id="login" class="card"><div class="signature">ÁTRIO<small>CAFÉ</small></div><h2>Acesso ao painel</h2>
+<section id="login" class="card"><div class="signature"><img width="58" height="58" src="/static/gestao-180.png" alt=""><span>ÁTRIO<small>GESTÃO</small></span></div><h2>Acesso ao painel</h2>
 <label>Senha<input id="password" type="password" autocomplete="current-password"></label>
-<button id="enter" class="primary">Entrar</button><p role="status" id="loginmsg"></p></section>
+<button id="enter" class="primary">Entrar</button><p role="status" id="loginmsg"></p><details class="install-guide">
+<summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5"/></svg>Instalar Átrio Gestão</summary>
+<button type="button" class="primary" hidden>Instalar neste aparelho</button>
+<p><strong>iPhone</strong> · Abra esta página no Safari. Toque em Compartilhar e depois em Adicionar à Tela de Início. Se aparecer a opção Abrir como App da Web, deixe-a ativada. Toque em Adicionar.</p>
+<p><strong>Android</strong> · No Chrome, abra o menu ⋮ e escolha Adicionar à tela inicial ou Instalar app. Confirme a instalação.</p>
+<p>Use a senha do painel. É preciso estar conectado à internet.</p>
+</details></section>
 <div id="dashboard" hidden>
 <aside><div class="signature">ÁTRIO<small>CAFÉ</small></div><nav aria-label="Áreas do painel"><small>Operação</small><button data-view="overview"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/></svg>Visão geral</button>
 <button data-view="service"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18h20M4 15a8 8 0 0 1 16 0ZM12 7V4M10 4h4"/></svg>Atendimento</button>
@@ -41,7 +56,13 @@
 <section id="management" hidden><details class="card"><summary>Categorias</summary><div id="categories"></div><button id="newcat">Nova categoria</button></details>
 <section class="card"><h2>Produtos e estoque</h2><div class="bar"><input id="search" type="search" aria-label="Pesquisar produto" placeholder="Buscar por produto ou categoria"><select id="stockfilter" aria-label="Exibição do estoque"><option value="">Todos os produtos</option><option value="out">Sem estoque</option><option value="limited">Estoque controlado</option><option value="free">Estoque livre</option><option value="off">Indisponíveis</option></select></div><p id="matching" class="muted"></p><p><a href="/cardapio" target="_blank" rel="noopener">Ver cardápio público</a> · <a href="/api/admin/cardapio/exportar">Exportar cardápio para publicação</a></p><button id="newproduct">Novo produto</button><div id="products"></div></section></section>
 <section id="finance" class="card" hidden><label>Data de referência <input id="day" type="date"></label><div class="fields"><button id="report">Relatório diário</button><button id="monthly">Relatório mensal</button><button id="cash">Fechar caixa (dinheiro)</button></div><div id="reportout" aria-live="polite"></div></section>
-<section id="settings" class="card" hidden><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div></section>
+<section id="settings" class="card" hidden><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div><details class="install-guide">
+<summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5"/></svg>Instalar Átrio Gestão</summary>
+<button type="button" class="primary" hidden>Instalar neste aparelho</button>
+<p><strong>iPhone</strong> · Abra esta página no Safari. Toque em Compartilhar e depois em Adicionar à Tela de Início. Se aparecer a opção Abrir como App da Web, deixe-a ativada. Toque em Adicionar.</p>
+<p><strong>Android</strong> · No Chrome, abra o menu ⋮ e escolha Adicionar à tela inicial ou Instalar app. Confirme a instalação.</p>
+<p>Use a senha do painel. É preciso estar conectado à internet.</p>
+</details></section>
 </div></div></main>
 <dialog id="payment" aria-labelledby="caption">
 <form id="sale">
@@ -53,4 +74,4 @@
 <p class="muted">Registre somente valores já recebidos. Este lançamento é manual e não aciona o PagBank.</p>
 <button class="primary" id="accept">Confirmar recebimento</button>
 </form></dialog>
-<script src="/static/panel2.js?v=310"></script></body></html>
+<script src="/static/panel2.js?v=310"></script><script src="/static/instalar.js"></script></body></html>
