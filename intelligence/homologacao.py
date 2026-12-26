@@ -78,11 +78,14 @@ def check_google():
     sheet = os.environ.get("ATRIO_INTELLIGENCE_TEST_SHEET_ID", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", sheet):
         raise RuntimeError("Planilha TESTE obrigatória")
+    stage = "arquivo de credenciais"
     try:
         credentials = Path(os.environ["GOOGLE_APPLICATION_CREDENTIALS"]).resolve(strict=True)
+        stage = "formato da credencial"
         with credentials.open(encoding="utf-8") as f:
             if json.load(f).get("type") not in {"service_account", "external_account"}:
                 raise ValueError("Identidade de serviço obrigatória")
+        stage = "API Google"
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name("verificar_google_sheets.py")),
              "--sheet-id", sheet],
@@ -91,10 +94,26 @@ def check_google():
             capture_output=True, timeout=120, check=False,
         )
         if result.returncode != 0 or b"SUCESSO: dados ficticios enviados" not in result.stdout:
-            raise RuntimeError("Teste remoto falhou")
+            # Report only a strictly validated HTTP status and error category.
+            diagnostic = re.search(rb"FALHA: ([A-Za-z]{1,60}) HTTP (\d{3}|n/a)", result.stdout)
+            kind = diagnostic.group(1).decode() if diagnostic else "SubprocessError"
+            status = diagnostic.group(2).decode() if diagnostic else "n/a"
+            print(f"HOMOLOGACAO GOOGLE FALHOU: API Google; {kind}; HTTP {status}.", flush=True)
+            return False
+    except (FileNotFoundError, KeyError, PermissionError):
+        print(f"HOMOLOGACAO GOOGLE FALHOU: {stage} indisponível.", flush=True)
+        return False
+    except (ValueError, AttributeError):
+        print(f"HOMOLOGACAO GOOGLE FALHOU: {stage} inválido.", flush=True)
+        return False
+    except subprocess.TimeoutExpired:
+        print("HOMOLOGACAO GOOGLE FALHOU: tempo limite.", flush=True)
+        return False
     except Exception:
-        raise SystemExit("HOMOLOGACAO GOOGLE FALHOU; verificar configuração e permissões.") from None
+        print(f"HOMOLOGACAO GOOGLE FALHOU: {stage}; erro genérico.", flush=True)
+        return False
     print("HOMOLOGACAO GOOGLE OK: dados ficticios enviados e conferidos.", flush=True)
+    return True
 
 
 class Health(BaseHTTPRequestHandler):
