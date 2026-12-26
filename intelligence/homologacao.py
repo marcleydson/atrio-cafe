@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -70,6 +71,32 @@ def check():
         fixture.doCleanups()
 
 
+def check_google():
+    """Optional remote test: only a dedicated TEST sheet and fictional fixture."""
+    if os.environ.get("ATRIO_INTELLIGENCE_HOMOLOGAR_GOOGLE") != "1":
+        return
+    sheet = os.environ.get("ATRIO_INTELLIGENCE_TEST_SHEET_ID", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,128}", sheet):
+        raise RuntimeError("Planilha TESTE obrigatória")
+    try:
+        credentials = Path(os.environ["GOOGLE_APPLICATION_CREDENTIALS"]).resolve(strict=True)
+        with credentials.open(encoding="utf-8") as f:
+            if json.load(f).get("type") not in {"service_account", "external_account"}:
+                raise ValueError("Identidade de serviço obrigatória")
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("verificar_google_sheets.py")),
+             "--sheet-id", sheet],
+            env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1",
+                 "GOOGLE_APPLICATION_CREDENTIALS": str(credentials)},
+            capture_output=True, timeout=120, check=False,
+        )
+        if result.returncode != 0 or b"SUCESSO: dados ficticios enviados" not in result.stdout:
+            raise RuntimeError("Teste remoto falhou")
+    except Exception:
+        raise SystemExit("HOMOLOGACAO GOOGLE FALHOU; verificar configuração e permissões.") from None
+    print("HOMOLOGACAO GOOGLE OK: dados ficticios enviados e conferidos.", flush=True)
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"OK - homologacao offline\n" if self.path == "/healthz" else b"Not found\n"
@@ -89,4 +116,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     check()
     if not args.check_only:
+        check_google()
         ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8080"))), Health).serve_forever()
