@@ -16,3 +16,4 @@
 !intelligence/test_atrio_intelligence.py
 !intelligence/test_worker.py
 !intelligence/homologacao.py
+!intelligence/verificar_google_sheets.py
