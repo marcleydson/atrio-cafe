@@ -162,5 +162,12 @@ from atrio2 import upgrade
 upgrade(app, db, DB, now, ADMIN_PASSWORD, valid_image, online=online)
 if __name__=='__main__':
  if not ADMIN_PASSWORD:print('ATENÇÃO: configure ADMIN_PASSWORD para acessar o painel')
+ # Optional analytics: never block or prevent the existing web server startup.
+ if os.environ.get('ATRIO_INTELLIGENCE_ENABLED')=='1':
+  try:
+   from intelligence.worker import start
+   start()
+  except Exception:
+   print('Átrio Intelligence: inicialização indisponível; caixa preservado')
  from waitress import serve
  serve(app,host='0.0.0.0',port=int(os.environ.get('PORT',5000)))
