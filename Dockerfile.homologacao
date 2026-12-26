@@ -7,7 +7,7 @@ COPY intelligence/requirements-intelligence.txt ./requirements-intelligence.txt
 RUN pip install --no-cache-dir -r requirements.txt
 RUN python -m venv /opt/atrio-intelligence \
     && /opt/atrio-intelligence/bin/pip install --no-cache-dir -r requirements-intelligence.txt
-COPY intelligence/atrio_intelligence.py intelligence/worker.py intelligence/test_atrio_intelligence.py intelligence/test_worker.py intelligence/homologacao.py ./intelligence/
+COPY intelligence/atrio_intelligence.py intelligence/worker.py intelligence/test_atrio_intelligence.py intelligence/test_worker.py intelligence/homologacao.py intelligence/verificar_google_sheets.py ./intelligence/
 RUN cd intelligence && /opt/atrio-intelligence/bin/python -m unittest -v \
     && /opt/atrio-intelligence/bin/python -c 'import google.auth, requests, tzdata' \
     && /opt/atrio-intelligence/bin/python homologacao.py --check-only
