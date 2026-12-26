@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import sqlite3
+import time
 from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -32,10 +33,13 @@ def connect_readonly(path):
     path = Path(path).resolve(strict=True)
     if not path.is_file():
         raise ValueError("Banco inválido")
-    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
     try:
         conn.execute("PRAGMA query_only=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA busy_timeout=250")
+        # Bound read transactions so an overloaded database fails closed.
+        deadline = time.monotonic() + 3
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         conn.execute("BEGIN")
         return conn
     except Exception:
