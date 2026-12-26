@@ -7,3 +7,12 @@
 !static/**
 !templates/
 !templates/**
+
+# Explicit allowlist; never send credentials, databases, or other local files.
+!intelligence/
+!intelligence/requirements-intelligence.txt
+!intelligence/atrio_intelligence.py
+!intelligence/worker.py
+!intelligence/test_atrio_intelligence.py
+!intelligence/test_worker.py
+!intelligence/homologacao.py
