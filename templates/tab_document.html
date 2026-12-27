@@ -24,7 +24,7 @@
   <strong>Átrio Café</strong>
   {% if details.issuer_id %}<p>CNPJ: {{ details.issuer_id }}</p>{% endif %}
   <h1>{{ heading }}</h1>
-  <p>Comanda nº {{ tab.id }} · Mesa {{ tab.table_no }}</p>
+  <p>Comanda nº {{ tab.id }} · {% if tab.table_no < 0 %}Estúdio · {{ tab.studio_location }}{% else %}Mesa {{ tab.table_no }}{% endif %}</p>
   <p>{{ (document_date if receipt else tab.opened_at) | data_br }}</p>
   {% if customer %}<p>Cliente: {{ customer }}</p>{% endif %}
   {% if receipt %}

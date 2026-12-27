@@ -148,8 +148,19 @@ def valid_image(value):
 @app.get('/api/tracking/<token>')
 def tracking(token):
  with db() as c:
-  r=c.execute('SELECT orders.id,status,paid FROM orders JOIN tabs ON tabs.id=orders.tab_id WHERE tracking=? AND tracking<>\'\'',(token,)).fetchone()
-  return jsonify(dict(r)) if r else (jsonify(error='Pedido não encontrado'),404)
+  c.execute('BEGIN')
+  order=c.execute("""SELECT o.id,o.status,t.paid FROM orders o JOIN tabs t ON t.id=o.tab_id
+                     WHERE o.tracking=? AND o.tracking<>''""",(token,)).fetchone()
+  if not order:return jsonify(error='Pedido não encontrado'),404
+  data=dict(order)
+  if not order['paid']:
+   data['items']=[dict(row) for row in c.execute("""
+       SELECT product_name,qty,customization,unit_price FROM order_items
+       WHERE order_id=? ORDER BY id""",(order['id'],))]
+   data['total']=0 if order['status']=='Cancelado' else sum(i['qty']*i['unit_price'] for i in data['items'])
+  response=jsonify(data)
+  response.headers['Cache-Control']='no-store'
+  return response
 @app.get('/api/admin/report')
 @login_required
 def report():

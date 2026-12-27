@@ -4,12 +4,24 @@
 .table-category-options{display:flex;overflow-x:auto;gap:.4rem;padding:.1rem .2rem .25rem}
 .table-category-options button{flex:none;white-space:nowrap}
 .table-category-options button[aria-pressed=true]{background:#68472f;color:#fff;border-color:#68472f}
+.tracked{border-bottom:1px solid #ddcfc1;padding:1rem 0}
+.tracked p{margin:.25rem 0;color:#68472f}
+.tracked ul{padding:0;list-style:none}
+.tracked li{display:flex;justify-content:space-between;gap:.6rem;margin:.45rem 0}
+.tracked li span:first-child{overflow-wrap:anywhere}
+.tracked li span:last-child{white-space:nowrap}
+.tracked small{display:block;color:#68472f}
 </style></head>
 <body><header class="menu-art"><img class="logo" src="/static/logo.jpg?v=201" alt="Átrio Café"><small>Seu momento, seu café.</small></header>
-<main><div class="card"><h2>Bem-vindo à Átrio!</h2><p id="tablelabel"></p><label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
+<main><div class="card"><h2>Bem-vindo à Átrio!</h2><p id="tablelabel"></p>{% if table == 8 %}
+<label>Onde você está?
+<select id="location"><option value="">Escolha o local</option><option>Recepção</option><option>Espera</option><option>Maca</option></select></label>
+<label id="bedLabel" hidden>Número da maca (opcional)<input id="bed" inputmode="numeric" maxlength="2"></label>
+<small>Use o mesmo celular, nome e local para continuar sua comanda.</small>
+{% endif %}<label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
 <section id="tracking" class="card" tabindex="-1" aria-labelledby="tracking-heading" hidden>
-  <h2 id="tracking-heading">Acompanhe seu pedido</h2>
-  <p>O status é atualizado automaticamente nesta página.</p>
+  <h2 id="tracking-heading">Meus pedidos</h2>
+  <p>Aqui aparecem os pedidos feitos neste navegador enquanto a comanda está aberta.</p>
   <div id="tracking-status" aria-live="polite"></div>
 </section><div id="table-menu">
   <nav id="table-categories" class="table-categories" aria-label="Categorias do cardápio" hidden>
@@ -25,4 +37,4 @@
     <p id="quotemsg" role="status"></p>
   </details>
 </footer></main>
-<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=233"></script></body></html>
+<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=322"></script></body></html>

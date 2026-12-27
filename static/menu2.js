@@ -50,7 +50,7 @@ if(b.dataset.alert){
   status.textContent='';
   b.disabled=true;
   try{
-    await api('/api/alerts','POST',{table,table_code,name:$('customer').value,kind,message:quote?$('idea').value:''});
+    await api('/api/alerts','POST',{table,table_code,...destination(),name:$('customer').value,kind,message:quote?$('idea').value:''});
     status.textContent='Solicitação enviada ao balcão.';
     if(quote)$('idea').value='';
   }catch(err){status.textContent=err.message}
@@ -61,6 +61,13 @@ $('sticky').onclick=()=>$('cart').scrollIntoView({behavior:'smooth'});
 const orderStatuses = new Map();
 const trackingStorage = 'atrio-tracking-' + table;
 let tokens = [];
+if(table===8){
+  $('location').onchange=()=>{ $('bedLabel').hidden=$('location').value!=='Maca' };
+}
+function destination(){
+  if(table!==8)return {};
+  return {location:$('location').value,bed:$('bed').value,previous:tokens[tokens.length-1]};
+}
 const pendingTracking = new Set();
 
 $('send').onclick = async () => {
@@ -71,7 +78,7 @@ $('send').onclick = async () => {
   try {
     const items = cart.map(({id,qty,options}) => ({id,qty,options}));
     const order = await api(team ? '/api/team/consume' : '/api/orders', 'POST',
-      team ? {items} : {table,table_code,name:$('customer').value,note:$('note').value,items});
+      team ? {items} : {table,table_code,...destination(),name:$('customer').value,note:$('note').value,items});
     cart = [];
     render();
     if (team) {
@@ -101,10 +108,17 @@ function showTracking() {
   const orders = tokens.slice().reverse().map(token => orderStatuses.get(token)).filter(Boolean);
   tracking.hidden = !orders.length;
   const statusList = $('tracking-status');
-  const content = orders.map(order => {
+  const content = orders.map((order,index) => {
     const status = order.status === 'Novo' ? 'Recebido · aguardando preparo' : order.status;
-    return `<p><strong>Pedido #${safe(order.id)}</strong> · ${safe(status)}${order.paid ? ' · Comanda encerrada' : ''}</p>`;
-  }).join('');
+    const title=index===0?'Último pedido':'Pedido anterior';
+    const items=(order.items||[]).map(i=>`<li><span>${i.qty} × ${safe(i.product_name)}
+      ${i.customization?`<small>${safe(i.customization)}</small>`:''}</span>
+      <span>${money(i.qty*i.unit_price)}</span></li>`).join('');
+    return `<article class="tracked"><strong>${title} · #${safe(order.id)}</strong>
+      <p>${safe(status)}</p><ul>${items}</ul>
+      ${order.items?`<b>Subtotal · ${money(order.total)}</b>`:'Consultando itens…'}</article>`;
+  }).join('') + (orders.length>1 && orders.every(o=>o.items)
+      ? `<p><strong>Total dos pedidos neste celular · ${money(orders.reduce((v,o)=>v+o.total,0))}</strong></p>` : '');
   if (statusList.innerHTML !== content) statusList.innerHTML = content;
 }
 
@@ -117,8 +131,15 @@ async function refreshOrderStatus(token) {
     const response = await fetch('/api/tracking/' + encodeURIComponent(token), {
       cache:'no-store', signal:controller.signal
     });
-    if (!response.ok) return;
-    orderStatuses.set(token, await response.json());
+    if (!response.ok && response.status!==404) return;
+    const data=await response.json();
+    if(response.status===404 || data.paid){
+      tokens=tokens.filter(t=>t!==token);
+      orderStatuses.delete(token);
+      try { localStorage.setItem(trackingStorage,JSON.stringify(tokens)); } catch {}
+    }else{
+      orderStatuses.set(token,data);
+    }
     showTracking();
   } catch {
     // Keep the last visible status until the next successful check.
@@ -137,4 +158,4 @@ async function statement(){let s=await api('/api/team/statement');$('statement')
 if(team){api('/api/members').then(ms=>$('member').innerHTML=ms.map(m=>`<option value="${m.id}">${safe(m.name)}</option>`).join(''));
 $('teamEnter').onclick=async()=>{try{await api('/api/team/login','POST',{id:+$('member').value,pin:$('pin').value});$('pin').value='';await load();await statement();$('teamlogin').hidden=true;$('teamcontent').hidden=false}catch(e){$('loginmsg').textContent=e.message}};
 $('exit').onclick=async()=>{await api('/api/logout','POST',{});location.reload()};
-}else{$('tablelabel').textContent=table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{const saved=JSON.parse(localStorage.getItem(trackingStorage)||'[]');if(Array.isArray(saved))tokens=saved.filter(token=>typeof token==='string')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000);document.addEventListener('visibilitychange',track);window.addEventListener('pageshow',track);window.addEventListener('focus',track)}
+}else{$('tablelabel').textContent=table===8?'Átrio no Estúdio':table?'Mesa '+table:'Cardápio demonstrativo — escaneie o QR da mesa para pedir.';try{const saved=JSON.parse(localStorage.getItem(trackingStorage)||'[]');if(Array.isArray(saved))tokens=saved.filter(token=>typeof token==='string')}catch{};load().catch(e=>$('menu').textContent=e.message);track();setInterval(track,3000);document.addEventListener('visibilitychange',track);window.addEventListener('pageshow',track);window.addEventListener('focus',track)}
