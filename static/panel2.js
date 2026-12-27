@@ -100,7 +100,7 @@ async function openRecipe(id){
   $('recipeDialog').scrollTop=0;
 }
 function orderHeader(o){
-  return `<strong>#${o.id} · ${placeLabel(o.table,o.studio_location)} · ${safe(o.customer)}</strong> <span class="pill">${safe(o.status)}</span>
+  return `<strong>#${o.id} · ${placeLabel(o.table,o.studio_location)} · ${safe(o.customer)}${o.panel_parent?' · Balcão':''}</strong> <span class="pill">${safe(o.status)}</span>
     <small> · ${orderTime(o.created_at)}</small>`;
 }
 function orderSummary(o){
@@ -150,12 +150,87 @@ function teamControl(tab){
   if(items.some(i=>!i.team_unit||i.team_unit>i.list_unit))return current+'<small>Preço de equipe indisponível para um ou mais itens.</small>';
   return current+`<button data-team="${tab.id}">${tab.team_mode?'Desfazer preço de equipe':'Aplicar preço de equipe'} · ${money(tab.team_mode?original:team)}</button>`;
 }
+async function openAddition(tid){
+  const tab=state.tabs.find(t=>t.id===tid);
+  if(!connected||!tab)throw Error('Atualize a comanda antes de lançar.');
+  const {products,key}=await api('/api/admin/additions');
+  const form=$('addForm'), modal=$('addition'), customer=$('addParent'), list=$('addProduct');
+  const options=$('addOptions'), submit=$('addConfirm'), search=$('addSearch');
+  const parents=tab.orders.filter(o=>!o.panel_parent).reverse();
+  const single=new Set(parents.map(o=>o.customer)).size===1;
+  form.reset();
+  $('addError').textContent='';
+  $('addPlace').textContent=placeLabel(tab.table_no,tab.studio_location)+' · Comanda #'+tid+(tab.team_mode?' · Preço de equipe':'');
+  customer.replaceChildren(new Option('Escolha quem pediu',''));
+  for(const o of parents){
+    customer.add(new Option(o.customer+' · #'+o.id+' · '+o.items.map(i=>i.product_name).join(', ')+(o.status==='Cancelado'?' (cancelado)':''),o.id));
+  }
+  if(single)customer.value=parents.find(o=>o.status!=='Cancelado')?.id||parents[0].id;
+  const unit=p=>tab.team_mode?p.team_price:p.price;
+  const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const selected=()=>products.find(p=>p.id===Number(list.value));
+  const extras=()=>Array.from(options.querySelectorAll('input:checked:not(#standardMilk)'),el=>selected().options[+el.value]);
+  const total=()=>Number($('addQty').value)*(unit(selected())+extras().reduce((v,x)=>v+x.price,0));
+  let saving=false;
+  function preview(){
+    submit.disabled=saving||!selected()||!customer.value||!$('addQty').validity.valid;
+    submit.textContent=selected()?'Adicionar · '+money(total()):'Adicionar item';
+  }
+  function customize(){
+    const p=selected();
+    options.innerHTML=(p?.options||[]).map((x,i)=>`<label class="check"><input type="${x.group==='leite'?'radio':'checkbox'}" name="extra-${safe(x.group)}" value="${i}"> ${safe(x.name)} (+${money(x.price)})</label>`).join('');
+    if(p?.options.some(x=>x.group==='leite'))options.insertAdjacentHTML('afterbegin','<label class="check"><input type="radio" name="extra-leite" value="-1" id="standardMilk"> Leite padrão</label>');
+    $('addQty').max=Math.min(20,p?.stock??20);
+    preview();
+  }
+  function choices(){
+    const query=normalize(search.value.trim());
+    const prior=new Set(tab.orders.filter(o=>(o.panel_parent||o.id)===+customer.value&&o.status!=='Cancelado').flatMap(o=>o.items.map(i=>i.product_id)));
+    const matches=products.filter(p=>normalize([p.name,p.flavor,p.category].join(' ')).includes(query));
+    matches.sort((a,b)=>Number(prior.has(b.id))-Number(prior.has(a.id)));
+    list.replaceChildren(new Option(matches.length?'Escolha o produto':'Nenhum produto encontrado',''));
+    for(const p of matches)list.add(new Option((prior.has(p.id)?'Já pedido · ':'')+[p.name,p.flavor,money(unit(p))].filter(Boolean).join(' · '),p.id));
+    if(matches.length===1&&query)list.value=matches[0].id;
+    customize();
+  }
+  customer.onchange=search.oninput=choices;
+  list.onchange=customize;
+  options.onchange=$('addQty').oninput=preview;
+  $('addCancel').onclick=()=>modal.close();
+  modal.oncancel=e=>{if(saving)e.preventDefault()};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(saving||submit.disabled)return;
+    const data={key,parent:+customer.value,team:!!tab.team_mode,total:total(),
+      item:{id:selected().id,qty:+$('addQty').value,options:extras().map(x=>x.name)},
+      note:$('addNote').value,delivered:$('addStage').value==='served'};
+    saving=true;
+    for(const el of form.elements)el.disabled=true;
+    try{
+      const result=await api('/api/admin/tabs/'+tid+'/add','POST',data);
+      modal.close();
+      await refresh();
+      if(result.duplicate)alert('O pedido #'+result.order_id+' já estava lançado. Confira a comanda.');
+    }catch(err){
+      $('addError').textContent=err.message;
+    }finally{
+      saving=false;
+      for(const el of form.elements)el.disabled=false;
+      preview();
+    }
+  };
+  choices();
+  modal.showModal();
+  modal.scrollTop=0;
+}
+
 function cashierTab(tab){
   const path='/balcao/comandas/'+tab.id;
   const active=tab.orders.some(o=>!['Entregue','Cancelado'].includes(o.status));
   return `<details class="tab" data-expand="cash-${tab.id}">
     <summary>${placeLabel(tab.table_no,tab.studio_location)} · #${tab.id} · Saldo ${money(tab.balance)}</summary>
     <p>Total ${money(tab.total)} · Pago ${money(tab.received)}</p>
+    <button data-add-tab="${tab.id}">+ Adicionar item</button>
     ${teamControl(tab)}
     ${tab.unassigned?`<p>${money(tab.unassigned)} registrado sem identificação do cliente.</p>`:''}
     ${tab.people.map((person,index)=>`<section class="order">
@@ -192,6 +267,7 @@ function tabs(){
   updateRegion('queue',live.map(orderSummary).join('')||'<p>Nenhum pedido em andamento.</p>');
   updateRegion('tabs',state.tabs.map(t=>`<details class="tab" data-expand="table-${t.id}">
     <summary>${placeLabel(t.table_no,t.studio_location)} · Comanda #${t.id} · Saldo ${money(t.balance)}</summary>
+    <button data-add-tab="${t.id}">+ Adicionar item</button>
     ${orders.filter(o=>o.table===t.table_no).map(orderSummary).join('')}</details>`).join('')||'<p>Nenhuma comanda aberta.</p>');
   updateRegion('prep',live.map(productionOrder).join('')||'<p>Nenhum pedido em produção.</p>');
   updateRegion('accounts',state.tabs.map(cashierTab).join('')||'<p>Nenhuma comanda aberta.</p>');
@@ -220,6 +296,7 @@ function refresh(full=false){
     }catch(e){
       connected=false;
       if(e.status===401||$('dashboard').hidden){
+        if($('addition').open)$('addition').close();
         if($('payment').open)$('payment').close();
         $('login').hidden=false;
         $('dashboard').hidden=true;
@@ -299,6 +376,7 @@ async function editCategory(c){let name=prompt('Nome da categoria',c?.name||'');
 $('newcat').onclick=()=>editCategory().catch(e=>alert(e.message));
 document.addEventListener('click',async e=>{let b=e.target.closest('button');if(!b)return;try{
 if((b.dataset.resolve||b.dataset.order||b.dataset.pay)&&!connected)throw Error('Aguarde a reconexão do painel.');
+if(b.dataset.addTab)await openAddition(+b.dataset.addTab);
 if(b.dataset.recipe)await openRecipe(+b.dataset.recipe);
 if(b.dataset.team){
   if(!connected)throw Error('Aguarde a reconexão do painel.');

@@ -37,6 +37,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         fields['order_items'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
                                      equipment="TEXT NOT NULL DEFAULT ''",
                                      prep_status='TEXT', prep_started='TEXT')
+        fields['orders'].update(panel_parent='INTEGER', panel_key='TEXT')
         fields['tabs'] = {'studio_location': 'TEXT', 'team_mode': 'INTEGER NOT NULL DEFAULT 0'}
         fields['products'].update(recipe='TEXT', steps='TEXT', vessel='TEXT')
         fields['order_items'].update(list_unit='INTEGER', team_unit='INTEGER')
@@ -46,6 +47,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 if col not in have:
                     c.execute(f'ALTER TABLE {table} ADD COLUMN {col} {typ}')
                     if col=='team_price': c.execute('UPDATE products SET team_price=price')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS panel_once ON orders(panel_key) WHERE panel_key IS NOT NULL')
+        c.execute('CREATE INDEX IF NOT EXISTS panel_links ON orders(panel_parent) WHERE panel_parent IS NOT NULL')
         for sql in [
             'CREATE TABLE IF NOT EXISTS categories(name TEXT PRIMARY KEY, position INTEGER NOT NULL DEFAULT 0)',
             'CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,pin TEXT NOT NULL DEFAULT "")',
@@ -230,6 +233,60 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                         (table,now(),place)).lastrowid
         return tid, False
 
+    def insert_items(c,oid,selected,team):
+        for p,q,price,custom in selected:
+            team_price = p['team_price'] + price - p['price']
+            if team and not 0 < team_price <= price:
+                raise ValueError('Confira o preço de equipe com o balcão.')
+            c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price))
+
+    @app.get('/api/admin/additions')
+    @protected()
+    def additions():
+        with db() as c:
+            products=rows(c,"""SELECT id,name,category,flavor,price,team_price,options,stock
+                FROM products WHERE available=1 AND (stock IS NULL OR stock>0)
+                ORDER BY category,name""")
+            for product in products:
+                product['options']=json.loads(product['options'])
+            return jsonify(products=products,key=secrets.token_hex(20))
+
+    @app.post('/api/admin/tabs/<int:tid>/add')
+    @protected()
+    def add_to_tab(tid):
+        d=payload()
+        parent=integer(d.get('parent'),1)
+        key=d.get('key')
+        delivered=d.get('delivered')
+        if not isinstance(key,str) or len(key)!=40 or type(delivered) is not bool:
+            return error('Confira o lançamento.')
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            existing=c.execute('SELECT id,tab_id,panel_parent FROM orders WHERE panel_key=?',(key,)).fetchone()
+            if existing:
+                if existing['tab_id']!=tid or existing['panel_parent']!=parent:
+                    return error('Confira os lançamentos antes de tentar novamente.',409)
+                return jsonify(ok=True,order_id=existing['id'],duplicate=True)
+            target=c.execute("""SELECT t.team_mode,o.customer FROM tabs t JOIN orders o ON o.tab_id=t.id
+                WHERE t.id=? AND t.closed_at IS NULL AND o.id=? AND o.panel_parent IS NULL""",
+                (tid,parent)).fetchone()
+            if not target:
+                return error('A comanda foi encerrada ou o pedido pertence a outra comanda.',409)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
+                if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
+                    return error('Há um pagamento em andamento.',409)
+            selected=selection(c,[d.get('item')])
+            status='Entregue' if delivered else 'Novo'
+            oid=c.execute("""INSERT INTO orders(tab_id,customer,note,created_at,status,panel_parent,panel_key)
+                          VALUES(?,?,?,?,?,?,?)""",(tid,target['customer'],str(d.get('note',''))[:300],
+                          now(),status,parent,key)).lastrowid
+            insert_items(c,oid,selected,target['team_mode'])
+            total=c.execute('SELECT qty*unit_price FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
+            if total!=d.get('total') or bool(target['team_mode'])!=d.get('team'):
+                raise ValueError('O preço mudou. Feche e abra novamente para conferir o valor.')
+            audit(c,'item pelo painel',dict(comanda=tid,pedido=oid,origem=parent,status=status,total=total))
+        return jsonify(ok=True,order_id=oid),201
+
     def place():
         if not allow_event('order'):return error('Aguarde antes de enviar outro pedido',429)
         d=payload(); table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60]
@@ -242,11 +299,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             tid, team = open_tab(c, table, name, d)
             token=secrets.token_urlsafe(24)
             oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
-            for p,q,price,custom in selected:
-                team_price = p['team_price'] + price - p['price']
-                if team and not 0 < team_price <= price:
-                    raise ValueError('Confira o preço de equipe com o balcão.')
-                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price))
+            insert_items(c,oid,selected,team)
             audit(c,'pedido',{'id':oid,'mesa':table})
         return jsonify(ok=True,order_id=oid,tracking=token),201
     replace('create_order',place)
@@ -311,7 +364,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             c.execute('BEGIN')
             tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
             for t in tabs:
-                t['orders']=rows(c,'SELECT id,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
+                t['orders']=rows(c,'SELECT id,panel_parent,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
                 for o in t['orders']:o['items']=rows(c,'SELECT id,product_id,list_unit,team_unit,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
                 t['people']=customer_accounts(c,t['id'])
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']

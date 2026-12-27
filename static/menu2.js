@@ -105,7 +105,8 @@ $('send').onclick = async () => {
 
 function showTracking() {
   const tracking = $('tracking');
-  const orders = tokens.slice().reverse().map(token => orderStatuses.get(token)).filter(Boolean);
+  const orders = tokens.slice().reverse().map(token => orderStatuses.get(token)).filter(Boolean)
+    .flatMap(o=>[o,...(o.additions||[]).map(child=>({...child,panel:true}))]).sort((a,b)=>b.id-a.id);
   tracking.hidden = !orders.length;
   const statusList = $('tracking-status');
   const content = orders.map((order,index) => {
@@ -115,10 +116,10 @@ function showTracking() {
       ${i.customization?`<small>${safe(i.customization)}</small>`:''}</span>
       <span>${money(i.qty*i.unit_price)}</span></li>`).join('');
     return `<article class="tracked"><strong>${title} · #${safe(order.id)}</strong>
-      <p>${safe(status)}</p><ul>${items}</ul>
+      <p>${order.panel?'Incluído pelo balcão · ':''}${safe(status)}</p><ul>${items}</ul>
       ${order.items?`<b>Subtotal · ${money(order.total)}</b>`:'Consultando itens…'}</article>`;
   }).join('') + (orders.length>1 && orders.every(o=>o.items)
-      ? `<p><strong>Total dos pedidos neste celular · ${money(orders.reduce((v,o)=>v+o.total,0))}</strong></p>` : '');
+      ? `<p><strong>Total dos meus pedidos · ${money(orders.reduce((v,o)=>v+o.total,0))}</strong></p>` : '');
   if (statusList.innerHTML !== content) statusList.innerHTML = content;
 }
 

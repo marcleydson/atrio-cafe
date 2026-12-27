@@ -154,10 +154,15 @@ def tracking(token):
   if not order:return jsonify(error='Pedido não encontrado'),404
   data=dict(order)
   if not order['paid']:
-   data['items']=[dict(row) for row in c.execute("""
-       SELECT product_name,qty,customization,unit_price FROM order_items
-       WHERE order_id=? ORDER BY id""",(order['id'],))]
-   data['total']=0 if order['status']=='Cancelado' else sum(i['qty']*i['unit_price'] for i in data['items'])
+   def details(record):
+    record['items']=[dict(row) for row in c.execute('''
+        SELECT product_name,qty,customization,unit_price FROM order_items
+        WHERE order_id=? ORDER BY id''',(record['id'],))]
+    record['total']=0 if record['status']=='Cancelado' else sum(i['qty']*i['unit_price'] for i in record['items'])
+    return record
+   details(data)
+   data['additions']=[details(dict(row)) for row in c.execute('''
+       SELECT id,status FROM orders WHERE panel_parent=? ORDER BY id''',(order['id'],))]
   response=jsonify(data)
   response.headers['Cache-Control']='no-store'
   return response

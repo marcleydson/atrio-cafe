@@ -74,6 +74,39 @@ def check(folder):
     assert 'items' not in tracked(ana,a) and 'items' not in tracked(bia,b)
     assert len(tabs())==2
     print('OK: QR, studio isolation, private recipe, tracking, prices, payments and closure')
+    alice=order(ana,3)
+    bob=order(bia,3,name='Bia')
+    tab=tabs()[-1]
+    add='/api/admin/tabs/'+str(tab['id'])+'/add'
+    assert ana.get('/api/admin/additions').status_code==401
+    def new_key():
+        return admin.get('/api/admin/additions').json['key']
+    def stock():
+        with db() as conn:
+            return conn.execute('SELECT stock FROM products WHERE id=1').fetchone()[0]
+    with db() as conn:
+        conn.execute('UPDATE products SET stock=2 WHERE id=1')
+    body=dict(key=new_key(),parent=alice.json['order_id'],team=False,delivered=True,
+              item=dict(id=1,qty=1,options=['Extra']),total=700)
+    assert ana.post(add,json=body).status_code==401
+    assert admin.post(path+'/add',json=body).status_code==409
+    assert admin.post(add,json=dict(body,parent=first.json['order_id'])).status_code==409
+    assert admin.post(add,json=dict(body,total=10)).status_code==400
+    assert stock()==2
+    assert admin.post(add,json=body).status_code==201
+    assert admin.post(add,json=body).json['duplicate']
+    assert stock()==1 and tracked(bia,bob)['additions']==[]
+    extra=tracked(ana,alice)['additions']
+    assert len(extra)==1 and extra[0]['status']=='Entregue' and extra[0]['total']==700
+    path=add.removesuffix('/add')
+    assert toggle(True)==200
+    body.update(key=new_key(),delivered=False,team=True,total=500)
+    assert admin.post(add,json=body).status_code==201
+    assert tracked(ana,alice)['additions'][-1]['status']=='Novo'
+    assert stock()==0 and tabs()[-1]['total']==2000
+    assert admin.post(add,json=dict(body,key=new_key())).status_code==400
+    assert stock()==0 and tabs()[-1]['total']==2000
+    print('OK: panel additions, access, stock, duplicate, customer, team, closed tab')
 
 
 if __name__=='__main__':

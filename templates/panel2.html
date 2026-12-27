@@ -64,6 +64,24 @@
 <p>Use a senha do painel. É preciso estar conectado à internet.</p>
 </details></section>
 </div></div></main>
+<dialog id="addition" aria-labelledby="addTitle" style="width:min(94vw,510px);max-height:90dvh;overflow:auto">
+  <form id="addForm">
+    <div class="split"><h2 id="addTitle">Adicionar item</h2><button id="addCancel" type="button" aria-label="Fechar">✕</button></div>
+    <p id="addPlace"></p>
+    <label>Cliente e pedido de referência<select id="addParent" required></select></label>
+    <label>Buscar no cardápio<input type="search" id="addSearch" placeholder="Ex. cerveja" autocomplete="off"></label>
+    <label>Produto<select id="addProduct" required></select></label>
+    <div id="addOptions"></div>
+    <label>Quantidade<input id="addQty" type="number" min="1" max="20" step="1" value="1" required></label>
+    <label>Observação<input id="addNote" maxlength="300" placeholder="Opcional"></label>
+    <label>Destino<select id="addStage" required>
+      <option value="prep">Enviar para preparo</option>
+      <option value="served">Já entregue · só lançar na conta</option>
+    </select></label>
+    <p id="addError" role="alert"></p>
+    <button class="primary" id="addConfirm">Confirmar</button>
+  </form>
+</dialog>
 <dialog id="recipeDialog" aria-labelledby="dishName" style="width:min(92vw,560px);max-height:85vh;overflow:auto;overflow-wrap:anywhere">
   <form method="dialog" class="split"><strong>Ficha de preparo</strong><button>Fechar</button></form>
   <div id="recipeBody"></div>
@@ -78,4 +96,4 @@
 <p class="muted">Registre somente valores já recebidos. Este lançamento é manual e não aciona o PagBank.</p>
 <button class="primary" id="accept">Confirmar recebimento</button>
 </form></dialog>
-<script src="/static/panel2.js?v=321"></script><script src="/static/instalar.js"></script></body></html>
+<script src="/static/panel2.js?v=323"></script><script src="/static/instalar.js"></script></body></html>

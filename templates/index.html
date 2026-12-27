@@ -21,7 +21,7 @@
 {% endif %}<label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
 <section id="tracking" class="card" tabindex="-1" aria-labelledby="tracking-heading" hidden>
   <h2 id="tracking-heading">Meus pedidos</h2>
-  <p>Aqui aparecem os pedidos feitos neste navegador enquanto a comanda está aberta.</p>
+  <p>Aqui aparecem seus pedidos deste navegador e os itens que o balcão acrescentou a eles enquanto a comanda está aberta.</p>
   <div id="tracking-status" aria-live="polite"></div>
 </section><div id="table-menu">
   <nav id="table-categories" class="table-categories" aria-label="Categorias do cardápio" hidden>
@@ -37,4 +37,4 @@
     <p id="quotemsg" role="status"></p>
   </details>
 </footer></main>
-<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=322"></script></body></html>
+<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=323"></script></body></html>
