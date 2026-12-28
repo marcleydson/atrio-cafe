@@ -77,7 +77,7 @@ function home(){
     <span>${name?'Olá, '+safe(name)+'!':'Seu momento, seu café.'}</span>
     <strong>${safe(title(hero))}</strong>
     <button class="gold" data-open="${hero.id}" ${last?'data-repeat="last"':''}>${last?'Pedir novamente':'Ver produto · '+money(hero.price)}</button></div>`;
-  $('highlights').innerHTML=pair.map(p=>`<button class="tile" data-open="${p.id}">${artwork(p)}<strong>${safe(p.name)}</strong><small>${money(p.price)}</small></button>`).join('');
+  $('highlights').innerHTML=pair.map(p=>`<button class="tile" data-open="${p.id}"><span class="art">${artwork(p)}</span><strong>${safe(p.name)}</strong><small>${money(p.price)}</small></button>`).join('');
   $('feature').lastItem=last;
 }
 function filter(){
@@ -109,7 +109,11 @@ function openProduct(p,previous){
   const chosen=previous?.customization||'';
   const matches=p.options.filter(o=>chosen.split(', ').includes(o.name));
   const same=matches.map(o=>o.name).join(', ')===chosen;
-  $('detail').innerHTML=`<div class="art">${artwork(p)}</div><h2 id="productName">${safe(title(p))}</h2>
+  $('expand').hidden=!p.image;
+  const photo=p.image
+    ?`<button type="button" id="productPhoto" aria-label="Ampliar foto de ${safe(title(p))}" aria-haspopup="dialog"><img src="${safe(p.image)}" alt="${safe(title(p))}"></button>`
+    :`<div class="art">${artwork(p)}</div>`;
+  $('detail').innerHTML=`${photo}<h2 id="productName">${safe(title(p))}</h2>
     <p>${safe(p.description)}</p><small>${safe(p.volume)}</small>
     ${p.ingredients?'<p>Ingredientes · '+safe(p.ingredients)+'</p>':''}
     ${p.allergens?'<p>Alérgenos · '+safe(p.allergens)+'</p>':''}
@@ -117,6 +121,7 @@ function openProduct(p,previous){
     ${!same?'<p>As opções mudaram. Escolha novamente.</p>':''}
     ${p.options.map((o,i)=>`<label><input type="${o.group==='leite'?'radio':'checkbox'}" name="choice-${safe(o.group)}" data-option="${i}" ${same&&matches.includes(o)?'checked':''}>${safe(o.name)} · +${money(o.price)}</label>`).join('')}
     ${p.options.length?'<button type="button" id="reset" class="link">Limpar opções</button>':''}`;
+  if(p.image)$('productPhoto').onclick=expandPhoto;
   preview();$('product').showModal();$('product').scrollTop=0;
 }
 function basket(){
@@ -195,6 +200,16 @@ $('custom').onsubmit=e=>{
 };
 $('less').onclick=()=>{quantity--;preview()};
 $('more').onclick=()=>{quantity++;preview()};
+function expandPhoto(){
+  if(!current?.image||$('viewer').open)return;
+  $('largePhoto').alt=title(current);
+  $('largePhoto').src=current.image;
+  $('viewer').showModal();
+}
+$('expand').onclick=expandPhoto;
+$('closeViewer').onclick=()=>$('viewer').close();
+$('viewer').onclick=e=>{if(e.target===$('viewer'))$('viewer').close()};
+$('viewer').onclose=()=>$('largePhoto').removeAttribute('src');
 $('close').onclick=()=>$('product').close();
 $('detail').onchange=preview;
 $('search').oninput=()=>{filter();window.scrollTo(0,0)};
