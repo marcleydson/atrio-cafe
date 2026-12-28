@@ -150,12 +150,18 @@ function clocks(){
 }
 function teamControl(tab){
   const items=tab.orders.filter(o=>o.status!=='Cancelado').flatMap(o=>o.items);
-  const original=items.reduce((v,i)=>v+i.qty*i.list_unit,0);
-  const team=items.reduce((v,i)=>v+i.qty*i.team_unit,0);
+  const prices=items.map(i=>{
+    const captured=Number.isInteger(i.list_unit)&&i.list_unit>=0;
+    const regular=captured?i.list_unit:i.unit_price;
+    const team=captured&&Number.isInteger(i.team_unit)&&i.team_unit>0&&i.team_unit<=regular?i.team_unit:regular;
+    return {regular,team,qty:i.qty};
+  });
+  const original=prices.reduce((v,i)=>v+i.qty*i.regular,0);
+  const team=prices.reduce((v,i)=>v+i.qty*i.team,0);
   const current=tab.team_mode?`<p><b>Equipe</b> · Original ${money(original)} · Desconto ${money(original-team)}</p>`:'';
   if(tab.received||!items.length)return current;
-  if(items.some(i=>!i.team_unit||i.team_unit>i.list_unit))return current+'<small>Preço de equipe indisponível para um ou mais itens.</small>';
-  return current+`<button data-team="${tab.id}">${tab.team_mode?'Desfazer preço de equipe':'Aplicar preço de equipe'} · ${money(tab.team_mode?original:team)}</button>`;
+  const note=prices.some(i=>i.regular===i.team)?'<small>Itens sem desconto mantêm o preço normal.</small>':'';
+  return current+`<button data-team="${tab.id}">${tab.team_mode?'Desfazer preço de equipe':'Aplicar preço de equipe'} · ${money(tab.team_mode?original:team)}</button>`+note;
 }
 async function openAddition(tid){
   const tab=state.tabs.find(t=>t.id===tid);
@@ -173,7 +179,7 @@ async function openAddition(tid){
     customer.add(new Option(o.customer+' · #'+o.id+' · '+o.items.map(i=>i.product_name).join(', ')+(o.status==='Cancelado'?' (cancelado)':''),o.id));
   }
   if(single)customer.value=parents.find(o=>o.status!=='Cancelado')?.id||parents[0].id;
-  const unit=p=>tab.team_mode?p.team_price:p.price;
+  const unit=p=>tab.team_mode&&p.team_price>0&&p.team_price<=p.price?p.team_price:p.price;
   const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const selected=()=>products.find(p=>p.id===Number(list.value));
   const extras=()=>Array.from(options.querySelectorAll('input:checked:not(#standardMilk)'),el=>selected().options[+el.value]);
@@ -350,7 +356,7 @@ function shopHint(box){
 document.addEventListener('change',e=>{
   if(e.target.matches('[data-key="category"]'))shopHint(e.target.closest('[data-product]'));
 });
-function editor(p={}){return `<details class="tab" data-product="${p.id||0}"><summary>${safe(p.name||'Novo produto')} · ${money(p.price||0)} · Estoque ${p.stock??'livre'}</summary><div class="fields">${input('Nome','name',p.name)}<label>Categoria<select data-key="category">${catalogData.categories.map(c=>`<option ${p.category===c.name?'selected':''}>${safe(c.name)}</option>`).join('')}</select></label><small data-shop-help ${p.category===catalogData.shop_category?'':'hidden'}>Peças do estúdio · Informe medidas, técnica ou acabamento na descrição. Use estoque 1 para peça única. Separação no balcão.</small>${['price','cost'].map((k,i)=>input(['Preço cliente (R$)','Custo (R$)'][i],k,((p[k]||0)/100).toFixed(2),'number')).join('')}${input('Preço equipe (R$) · vazio usa preço cliente','team_price',p.team_price==null?'':(p.team_price/100).toFixed(2),'number')}${input('Estoque (vazio = livre)','stock',p.stock??'','number')}${input('Tempo de preparo (min)','prep_minutes',p.prep_minutes??0,'number')}${input('Equipamento','equipment',p.equipment)}${input('Volume','volume',p.volume)}${input('Sabor do dia','flavor',p.flavor)}${input('Ingredientes','ingredients',p.ingredients)}${input('Alérgenos','allergens',p.allergens)}<label>Disponível<input data-key="available" type="checkbox" ${p.available!==0?'checked':''}></label></div><fieldset><legend>Vitrine do cardápio</legend>
+function editor(p={}){return `<details class="tab" data-product="${p.id||0}"><summary>${safe(p.name||'Novo produto')} · ${money(p.price||0)} · Estoque ${p.stock??'livre'}</summary><div class="fields">${input('Nome','name',p.name)}<label>Categoria<select data-key="category">${catalogData.categories.map(c=>`<option ${p.category===c.name?'selected':''}>${safe(c.name)}</option>`).join('')}</select></label><small data-shop-help ${p.category===catalogData.shop_category?'':'hidden'}>Peças do estúdio · Informe medidas, técnica ou acabamento na descrição. Use estoque 1 para peça única. Separação no balcão.</small>${['price','cost'].map((k,i)=>input(['Preço cliente (R$)','Custo (R$)'][i],k,((p[k]||0)/100).toFixed(2),'number')).join('')}${input('Preço equipe (R$) · vazio ou zero usa preço cliente','team_price',p.team_price==null?'':(p.team_price/100).toFixed(2),'number')}${input('Estoque (vazio = livre)','stock',p.stock??'','number')}${input('Tempo de preparo (min)','prep_minutes',p.prep_minutes??0,'number')}${input('Equipamento','equipment',p.equipment)}${input('Volume','volume',p.volume)}${input('Sabor do dia','flavor',p.flavor)}${input('Ingredientes','ingredients',p.ingredients)}${input('Alérgenos','allergens',p.allergens)}<label>Disponível<input data-key="available" type="checkbox" ${p.available!==0?'checked':''}></label></div><fieldset><legend>Vitrine do cardápio</legend>
 <label class="check"><input type="checkbox" data-key="featured" ${p.featured?'checked':''}> Destaque principal</label>
 <small>Substitui o destaque anterior. O produto aparece no topo enquanto estiver disponível.</small>
 <label>Produto da casa<select data-key="house">
