@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1c100c">
 <title>Átrio Café · Cardápio</title>
-<link rel="stylesheet" href="/static/mesa.css?v=301">
+<link rel="stylesheet" href="/static/mesa.css?v=302">
 </head>
 <body>
 <header>
@@ -23,7 +23,7 @@
 <section id="catalog" data-page hidden>
  <h1>Cardápio</h1>
  <div class="filter">
- <input type="search" id="search" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio">
+ <input type="search" id="search" enterkeyhint="search" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio">
  <nav id="categories" aria-label="Categorias"></nav>
  </div>
  <div id="menu"></div>
@@ -48,7 +48,7 @@
 </section>
 <section id="help" data-page hidden><h1>Atendimento</h1></section>
 <div id="identity" hidden>
- <label>Seu nome<input id="customer" maxlength="60" placeholder="Como podemos chamar você?" autocomplete="given-name"></label>
+ <label>Seu nome<input id="customer" enterkeyhint="done" maxlength="60" placeholder="Como podemos chamar você?" autocomplete="given-name"></label>
  {% if table == 8 %}
  <label>Onde você está?<select id="location"><option value="">Escolha o local</option><option>Recepção</option><option>Espera</option><option>Maca</option></select></label>
  <label id="bedLabel" hidden>Número da maca (opcional)<input id="bed" inputmode="numeric" maxlength="2"></label>
@@ -88,5 +88,5 @@
  </form>
 </dialog>
 <script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script>
-<script src="/static/mesa.js?v=301"></script>
+<script src="/static/mesa.js?v=302"></script>
 </body></html>

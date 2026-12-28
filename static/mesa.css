@@ -80,3 +80,8 @@ dialog::backdrop{background:#080401c9}
 .hero span{overflow-wrap:anywhere;max-width:100%}
 #detail .art svg{height:88%;top:6%}
 footer{padding-left:min(4%,24px);padding-right:min(4%,24px)}
+
+/* Reserve enough scrolling room even when iOS keeps the layout viewport tall. */
+body.editing footer{display:none}
+body.editing{padding-bottom:calc(155px + var(--inset) + var(--keyboard-space,0px))}
+main input,main textarea{font-size:16px;scroll-margin-block:48px}

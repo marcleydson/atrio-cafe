@@ -208,3 +208,55 @@ function loadError(){ $('error').hidden=false;$('error').innerHTML='Não foi pos
 try{const saved=JSON.parse(localStorage.getItem(storage)||'[]');if(Array.isArray(saved))tokens=saved.filter(t=>typeof t==='string')}catch{}
 basket();showOrders();navigate('home');load().catch(loadError);
 if(table){track();setInterval(track,3000);document.addEventListener('visibilitychange',track);window.addEventListener('pageshow',track)}
+
+// Keep the active field clear of both the keyboard and the fixed account bar.
+function installFieldVisibility(){
+  const viewport=window.visualViewport;
+  const body=document.body;
+  let frame,timer;
+  function adjust(){
+    const field=document.activeElement;
+    if(!field?.matches('main input,main textarea'))return;
+    const height=viewport?.height||window.innerHeight;
+    const top=viewport?.offsetTop||0;
+    const covered=Math.max(0,document.documentElement.clientHeight-height);
+    body.style.setProperty('--keyboard-space',covered+'px');
+    const rect=field.getBoundingClientRect();
+    const middle=rect.top+rect.height/2;
+    const margin=Math.min(72,Math.max(0,(height-rect.height)/3));
+    if(rect.top<top+margin||rect.bottom>top+height-margin){
+      window.scrollBy(0,Math.round(middle-top-height/2));
+    }
+  }
+  function schedule(){
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    if(!body.classList.contains('editing'))return;
+    frame=requestAnimationFrame(adjust);
+    // Some iOS web views finish panning after the last viewport resize.
+    timer=setTimeout(adjust,350);
+  }
+  document.addEventListener('focusin',e=>{
+    if(!e.target.matches('main input,main textarea'))return;
+    body.classList.add('editing');
+    schedule();
+  });
+  document.addEventListener('focusout',e=>{
+    if(!e.target.matches('main input,main textarea'))return;
+    requestAnimationFrame(()=>{
+      if(document.activeElement?.matches('main input,main textarea'))return;
+      body.classList.remove('editing');
+      body.style.removeProperty('--keyboard-space');
+      schedule();
+    });
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Enter'&&!e.isComposing&&e.target.matches('main input')){
+      e.preventDefault();
+      e.target.blur();
+    }
+  });
+  viewport?.addEventListener('resize',schedule);
+  window.addEventListener('resize',schedule);
+}
+installFieldVisibility();
