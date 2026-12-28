@@ -40,17 +40,43 @@ function artwork(p){
     :'M44 39H109Q109 75 77 75Q44 75 44 39ZM109 43C135 34 131 62 102 61M33 77Q77 91 122 77M62 31C74 20 52 22 64 11M79 31C91 20 69 22 81 11M96 31C108 20 86 22 98 11';
   return `<svg aria-hidden="true" viewBox="0 0 160 104" style="object-fit:contain"><path d="${drawing}" stroke="#e8b978" stroke-width="1.35" stroke-linecap="round" fill="none"/></svg>`;
 }
+// Draw once per page visit, never again on status polling or name changes.
+const visitRanks=new Map();
+function rotate(list){
+  for(const p of list)if(!visitRanks.has(p.id))visitRanks.set(p.id,Math.random());
+  return [...list].sort((a,b)=>visitRanks.get(a.id)-visitRanks.get(b.id));
+}
+function showcase(list,recent){
+  const preferred=list.filter(p=>!p.house);
+  const pool=preferred.length?preferred:list;
+  const hero=list.find(p=>p.featured)||pool.find(p=>p.id===recent?.product_id)||
+    pool.find(p=>p.image&&/cafe|cappuccino/.test(normalize(p.name)))||pool.find(p=>p.image)||pool[0];
+  const other=list.filter(p=>p!==hero);
+  let pair=[...other.filter(p=>p.house===2),...rotate(other.filter(p=>p.house===1))].slice(0,2);
+  if(!pair.length){
+    other.sort((a,b)=>Number(!!b.image)-Number(!!a.image));
+    pair=[other[0],other.find(p=>p.category!==other[0]?.category)||other[1]].filter(Boolean);
+  }
+  return {hero,pair};
+}
+function suggest(){
+  const pick=cart.length&&rotate(products.filter(p=>p.pairing&&!cart.some(i=>i.id===p.id)))[0];
+  $('pairing').hidden=!pick;
+  $('pairing').innerHTML=pick?`<h2>Para acompanhar</h2><button class="line" data-open="${pick.id}">
+    <span class="art">${artwork(pick)}</span><span>${safe(title(pick))}<br><b>${money(pick.price)}</b></span><i>+</i></button>`:'';
+}
 function home(){
-  if(!products.length){$('feature').textContent='Nenhum produto disponível agora.';$('highlights').replaceChildren();return}
-  const last=orders.filter(o=>o.status!=='Cancelado').flatMap(o=>o.items||[]).find(i=>product(i.product_id));
-  const hero=last?product(last.product_id):products.find(p=>p.image&&/cafe|cappuccino/.test(normalize(p.name)))||products.find(p=>p.image)||products[0];
+  if(!products.length){$('houseTitle').hidden=true;$('feature').textContent='Nenhum produto disponível agora.';$('highlights').replaceChildren();return}
+  const recent=orders.filter(o=>o.status!=='Cancelado').flatMap(o=>o.items||[]).find(i=>product(i.product_id));
+  const {hero,pair}=showcase(products,recent);
+  const last=recent?.product_id===hero.id?recent:null;
+  $('houseTitle').hidden=!pair.length;
+  $('highlights').style.gridTemplateColumns=pair.length===1?'1fr':'';
   const name=$('customer').value.trim().split(' ')[0].slice(0,18);
   $('feature').innerHTML=`<div class="hero">${artwork(hero)}
     <span>${name?'Olá, '+safe(name)+'!':'Seu momento, seu café.'}</span>
     <strong>${safe(title(hero))}</strong>
     <button class="gold" data-open="${hero.id}" ${last?'data-repeat="last"':''}>${last?'Pedir novamente':'Ver produto · '+money(hero.price)}</button></div>`;
-  const other=products.filter(p=>p!==hero).sort((a,b)=>Number(!!b.image)-Number(!!a.image));
-  const pair=[other[0],other.find(p=>p.category!==other[0]?.category)||other[1]].filter(Boolean);
   $('highlights').innerHTML=pair.map(p=>`<button class="tile" data-open="${p.id}">${artwork(p)}<strong>${safe(p.name)}</strong><small>${money(p.price)}</small></button>`).join('');
   $('feature').lastItem=last;
 }
@@ -66,7 +92,7 @@ async function load(){
   const groups=['',...new Set(products.map(p=>p.category))];
   if(!groups.includes(category))category='';
   $('categories').innerHTML=groups.map(c=>`<button data-group="${safe(c)}" aria-pressed="${category===c}">${safe(c||'Todos')}</button>`).join('');
-  filter();home();showOrders();$('error').hidden=true;
+  filter();home();suggest();showOrders();$('error').hidden=true;
 }
 function selection(){
   const choices=[...$('detail').querySelectorAll('[data-option]:checked')].map(el=>current.options[+el.dataset.option]);
@@ -94,6 +120,7 @@ function openProduct(p,previous){
   preview();$('product').showModal();$('product').scrollTop=0;
 }
 function basket(){
+  suggest();
   const count=cart.reduce((n,i)=>n+i.qty,0);
   $('badge').hidden=!count;$('badge').textContent=count;
   $('checkout').hidden=!count;

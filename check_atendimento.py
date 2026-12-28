@@ -1,5 +1,6 @@
 """Run with python check_atendimento.py. Uses a temporary database only."""
 import hashlib
+import json
 import hmac
 import os
 import secrets
@@ -107,6 +108,23 @@ def check(folder):
     assert admin.post(add,json=dict(body,key=new_key())).status_code==400
     assert stock()==0 and tabs()[-1]['total']==2000
     print('OK: panel additions, access, stock, duplicate, customer, team, closed tab')
+    def save_product(pid, **changes):
+        current=next(p for p in admin.get('/api/admin/state').json['products'] if p['id']==pid)
+        current['options']=json.loads(current['options'])
+        current.update(changes)
+        return admin.patch('/api/admin/products/'+str(pid),json=current)
+    assert save_product(2,featured=True,house=2,pairing=True).status_code==200
+    assert save_product(3,featured=True,house=2).status_code==200
+    assert save_product(4,house=2,name='Must roll back').status_code==400
+    assert save_product(5,house=1,stock=0).status_code==200
+    assert save_product(6,house=1,available=False).status_code==200
+    visible={p['id']:p for p in ana.get('/api/products').json}
+    assert visible[2]['pairing'] and not visible[2]['featured']
+    assert visible[3]['featured'] and visible[4]['name']!='Must roll back'
+    assert 5 not in visible and 6 not in visible
+    assert save_product(3,house=1).status_code==200
+    assert save_product(4,house=2).status_code==200
+    print('OK: showcase placement, availability, stock and rollback')
 
 
 if __name__=='__main__':

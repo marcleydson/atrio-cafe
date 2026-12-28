@@ -47,6 +47,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                                      prep_status='TEXT', prep_started='TEXT')
         fields['orders'].update(panel_parent='INTEGER', panel_key='TEXT')
         fields['tabs'] = {'studio_location': 'TEXT', 'team_mode': 'INTEGER NOT NULL DEFAULT 0'}
+        fields['products'].update(featured='INTEGER NOT NULL DEFAULT 0',
+                                  house='INTEGER NOT NULL DEFAULT 0',
+                                  pairing='INTEGER NOT NULL DEFAULT 0')
         fields['products'].update(recipe='TEXT', steps='TEXT', vessel='TEXT')
         fields['order_items'].update(list_unit='INTEGER', team_unit='INTEGER')
         for table, cols in fields.items():
@@ -170,7 +173,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     replace('panel',lambda:render_template('panel2.html'))
     def catalog(team=False):
         with db() as c:
-            result=rows(c,'''SELECT p.id,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
+            result=rows(c,'''SELECT p.id,p.featured,p.house,p.pairing,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
               p.'''+('team_price' if team else 'price')+''' price FROM products p JOIN categories c ON c.name=p.category
               WHERE p.available=1 AND (p.stock IS NULL OR p.stock>0) ORDER BY c.position,c.name,p.id''')
         for p in result:p['options']=json.loads(p['options'])
@@ -526,6 +529,20 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 row=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
                 if row:old={k:row[k] for k in row.keys() if k!='image'}
                 if not c.execute('UPDATE products SET '+','.join(x+'=?' for x in cols.split(','))+' WHERE id=?',(*vals,pid)).rowcount:return error('Produto não encontrado',404)
+            # The product write above holds the SQLite write lock. Invalid
+            # placements must roll back that write together with the flags.
+            if 'house' in d:
+                mode=integer(d['house'],0,2)
+                if mode==2 and c.execute('SELECT COUNT(*) FROM products WHERE house=2 AND id<>?',(pid,)).fetchone()[0]>=2:
+                    raise ValueError('Já há dois produtos fixos em Da casa. Libere uma vaga antes de fixar outro.')
+                c.execute('UPDATE products SET house=? WHERE id=?',(mode,pid))
+            for flag in ('featured','pairing'):
+                if flag not in d:continue
+                if type(d[flag]) not in (bool,int) or d[flag] not in (0,1):
+                    raise ValueError('Confira as opções da vitrine.')
+                if flag=='featured' and d[flag]:
+                    c.execute('UPDATE products SET featured=0 WHERE featured=1 AND id<>?',(pid,))
+                c.execute('UPDATE products SET '+flag+'=? WHERE id=?',(d[flag],pid))
             for field in ('recipe','steps','vessel'):
                 if field in d:
                     value = str(d[field]).strip()
@@ -533,7 +550,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                         raise ValueError('Reduza o texto da ficha para 5.000 caracteres por campo.')
                     c.execute('UPDATE products SET '+field+'=? WHERE id=?',(value,pid))
             new={k:v for k,v in zip(cols.split(','),vals) if k!='image'}
-            new.update({k:d[k] for k in ('recipe','steps','vessel') if k in d})
+            new.update({k:d[k] for k in ('recipe','steps','vessel','house','featured','pairing') if k in d})
             audit(c,'produto',{'id':pid,'before':old,'after':new,'photo':bool(d.get('image'))})
         return jsonify(ok=True,id=pid)
     replace('edit_product',product);replace('add_product',product)
