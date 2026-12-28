@@ -122,7 +122,7 @@ function openProduct(p,previous){
   const photo=p.image
     ?`<button type="button" id="productPhoto" aria-label="Ampliar foto de ${safe(title(p))}" aria-haspopup="dialog"><img src="${safe(p.image)}" alt="${safe(title(p))}"></button>`
     :`<div class="art">${artwork(p)}</div>`;
-  $('detail').innerHTML=`${photo}<h2 id="productName">${safe(title(p))}</h2>
+  $('detail').innerHTML=`${photo}<div id="strip" style="display:flex;gap:4px;justify-content:center;margin-top:6px"></div><h2 id="productName">${safe(title(p))}</h2>
     ${p.retail?'<small>Peça do estúdio · Retirada no balcão</small>':''}
     <p>${safe(p.description)}</p><small>${safe(p.volume)}</small>
     ${p.ingredients?'<p>Ingredientes · '+safe(p.ingredients)+'</p>':''}
@@ -131,7 +131,7 @@ function openProduct(p,previous){
     ${!same?'<p>As opções mudaram. Escolha novamente.</p>':''}
     ${p.options.map((o,i)=>`<label><input type="${o.group==='leite'?'radio':'checkbox'}" name="choice-${safe(o.group)}" data-option="${i}" ${same&&matches.includes(o)?'checked':''}>${safe(o.name)} · +${money(o.price)}</label>`).join('')}
     ${p.options.length?'<button type="button" id="reset" class="link">Limpar opções</button>':''}`;
-  if(p.image)$('productPhoto').onclick=expandPhoto;
+  if(p.image)initGallery(p);
   preview();$('product').showModal();$('product').scrollTop=0;
 }
 function basket(){
@@ -210,10 +210,63 @@ $('custom').onsubmit=e=>{
 };
 $('less').onclick=()=>{quantity--;preview()};
 $('more').onclick=()=>{quantity++;preview()};
+let photoIndex=0,photos=[];
+function showPhoto(i){
+  photoIndex=(i+photos.length)%photos.length;
+  const img=$('productPhoto').querySelector('img');
+  img.src=photos[photoIndex];
+  img.alt=title(current)+' · Foto '+(photoIndex+1);
+  if($('viewer').open){
+    $('largePhoto').src=img.src;
+    $('largePhoto').alt=img.alt;
+  }
+  $('photoCount').textContent=(photoIndex+1)+' / '+photos.length;
+  $('strip').querySelectorAll('button').forEach((b,n)=>{
+    b.style.borderColor=n===photoIndex?'#efbf71':'transparent';
+    b.setAttribute('aria-pressed',String(n===photoIndex));
+  });
+}
+function swipePhoto(el){
+  let start;
+  el.ontouchstart=e=>{start=e.touches.length===1?e.touches[0]:null};
+  el.ontouchend=e=>{
+    if(!start||photos.length<2||window.visualViewport?.scale>1.05)return;
+    const end=e.changedTouches[0],dx=end.clientX-start.clientX;
+    if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(end.clientY-start.clientY)*1.5){
+      if(e.cancelable)e.preventDefault();
+      showPhoto(photoIndex+(dx<0?1:-1));
+    }
+    start=null;
+  };
+}
+function initGallery(p){
+  photos=[p.image,...(p.gallery||[])];
+  photoIndex=0;
+  $('productPhoto').onclick=expandPhoto;
+  $('photoNav').style.display=photos.length>1?'flex':'none';
+  if(photos.length<2)return;
+  swipePhoto($('productPhoto'));
+  photos.forEach((src,i)=>{
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.setAttribute('aria-label','Ver foto '+(i+1));
+    btn.style.cssText='flex:1;min-width:0;max-width:62px;padding:2px;border:2px solid transparent;border-radius:10px;background:none';
+    btn.innerHTML=`<img src="${safe(src)}" alt="" style="display:block;width:100%;height:44px;object-fit:cover;border-radius:6px">`;
+    btn.onclick=()=>showPhoto(i);
+    $('strip').append(btn);
+  });
+  showPhoto(0);
+}
+swipePhoto($('largePhoto'));
+$('photoBack').onclick=()=>showPhoto(photoIndex-1);
+$('photoNext').onclick=()=>showPhoto(photoIndex+1);
+$('viewer').onkeydown=e=>{
+  if(photos.length>1&&['ArrowLeft','ArrowRight'].includes(e.key))showPhoto(photoIndex+(e.key==='ArrowLeft'?-1:1));
+};
 function expandPhoto(){
   if(!current?.image||$('viewer').open)return;
   $('largePhoto').alt=title(current);
-  $('largePhoto').src=current.image;
+  $('largePhoto').src=photos[photoIndex];
   $('viewer').showModal();
 }
 $('expand').onclick=expandPhoto;

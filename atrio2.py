@@ -1,5 +1,6 @@
 """Átrio 2.0: additive migration and transactional business rules."""
 import os, secrets, sqlite3, json, threading, time
+import base64
 import hashlib
 import hmac
 from pathlib import Path
@@ -72,6 +73,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)'
         ]: c.execute(sql)
         c.execute('INSERT OR IGNORE INTO categories(name,position) SELECT category,MIN(id) FROM products GROUP BY category')
+        c.execute('''CREATE TABLE IF NOT EXISTS product_photos(
+            token TEXT PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, image TEXT NOT NULL, UNIQUE(product_id,position))''')
         # Seed once. A later rename or deletion belongs to the administrator.
         if not c.execute("SELECT 1 FROM settings WHERE key='studio_shop'").fetchone():
             shop='Arte e Marcenaria'
@@ -181,12 +185,52 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def shop_category(c):
         return c.execute("SELECT value FROM settings WHERE key='studio_shop'").fetchone()[0]
 
+    def attach_photos(c, products):
+        by_id={p['id']:p for p in products}
+        for pid,token in c.execute('SELECT product_id,token FROM product_photos ORDER BY product_id,position'):
+            if pid in by_id:
+                by_id[pid].setdefault('gallery',[]).append('/api/photos/'+token)
+
+    @app.get('/api/photos/<token>')
+    def product_photo(token):
+        with db() as c:
+            row=c.execute("""SELECT g.image FROM product_photos g JOIN products p ON p.id=g.product_id
+                WHERE g.token=? AND (? OR (p.available=1 AND (p.stock IS NULL OR p.stock>0)))""",
+                (token,session.get('role')=='admin')).fetchone()
+        if not row:abort(404)
+        prefix,data=row[0].split(',',1)
+        return base64.b64decode(data),200,{'Content-Type':prefix[5:-7],'X-Content-Type-Options':'nosniff'}
+
+    def save_photos(c,pid,photos):
+        if not isinstance(photos,list) or len(photos)>6:
+            raise ValueError('Escolha até 6 fotos.')
+        existing={'/api/photos/'+token:image for token,image in c.execute(
+            'SELECT token,image FROM product_photos WHERE product_id=? ORDER BY position',(pid,))}
+        images=[]
+        for value in photos:
+            if not isinstance(value,str):raise ValueError('Foto inválida.')
+            image=existing.get(value) or valid_image(value)
+            if not image:raise ValueError('Confira as fotos ou recarregue o cadastro.')
+            prefix,data=image.split(',',1)
+            raw=base64.b64decode(data,validate=True)
+            if not ((prefix=='data:image/jpeg;base64' and raw.startswith(b'\xff\xd8\xff')) or
+                    (prefix=='data:image/png;base64' and raw.startswith(b'\x89PNG\r\n\x1a\n')) or
+                    (prefix=='data:image/webp;base64' and raw[:4]==b'RIFF' and raw[8:12]==b'WEBP')):
+                raise ValueError('Formato de foto inválido.')
+            images.append(image)
+        c.execute('UPDATE products SET image=? WHERE id=?',(images[0] if images else '',pid))
+        if images[1:]==list(existing.values()):return
+        c.execute('DELETE FROM product_photos WHERE product_id=?',(pid,))
+        c.executemany('INSERT INTO product_photos VALUES(?,?,?,?)',
+            [(secrets.token_hex(16),pid,i,img) for i,img in enumerate(images[1:])])
+
     def catalog(team=False):
         with db() as c:
             shop=shop_category(c)
             result=rows(c,'''SELECT p.id,p.featured,p.house,p.pairing,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
               p.'''+('team_price' if team else 'price')+''' price FROM products p JOIN categories c ON c.name=p.category
               WHERE p.available=1 AND (p.stock IS NULL OR p.stock>0) ORDER BY c.position,c.name,p.id''')
+            attach_photos(c,result)
         for p in result:
             p['options']=json.loads(p['options'])
             p['retail']=p['category']==shop
@@ -402,6 +446,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if session['role']=='admin' and request.args.get('operacao')!='1':
                 data['shop_category']=shop_category(c)
                 data['products']=rows(c,'SELECT * FROM products ORDER BY id');data['categories']=rows(c,'SELECT * FROM categories ORDER BY position,name')
+                attach_photos(c,data['products'])
         return jsonify(data)
     replace('state',state)
     stages = ('Novo', 'Em preparo', 'Pronto', 'Entregue')
@@ -528,6 +573,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
 
     @protected('admin')
     def product(pid=None):
+        request.max_content_length=9_100_000
         d=payload();name=str(d.get('name','')).strip()[:100];category=str(d.get('category','')).strip()
         if not name:return error('Informe nome')
         opts=d.get('options',[])
@@ -549,6 +595,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 row=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
                 if row:old={k:row[k] for k in row.keys() if k!='image'}
                 if not c.execute('UPDATE products SET '+','.join(x+'=?' for x in cols.split(','))+' WHERE id=?',(*vals,pid)).rowcount:return error('Produto não encontrado',404)
+            if 'photos' in d:
+                save_photos(c,pid,d['photos'])
             # The product write above holds the SQLite write lock. Invalid
             # placements must roll back that write together with the flags.
             if 'house' in d:
@@ -571,7 +619,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                     c.execute('UPDATE products SET '+field+'=? WHERE id=?',(value,pid))
             new={k:v for k,v in zip(cols.split(','),vals) if k!='image'}
             new.update({k:d[k] for k in ('recipe','steps','vessel','house','featured','pairing') if k in d})
-            audit(c,'produto',{'id':pid,'before':old,'after':new,'photo':bool(d.get('image'))})
+            audit(c,'produto',{'id':pid,'before':old,'after':new,'photo':bool(d.get('photos',d.get('image')))})
         return jsonify(ok=True,id=pid)
     replace('edit_product',product);replace('add_product',product)
     @app.post('/api/admin/categories')
