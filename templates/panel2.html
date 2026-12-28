@@ -56,7 +56,7 @@
 <section id="management" hidden><details class="card"><summary>Categorias</summary><div id="categories"></div><button id="newcat">Nova categoria</button></details>
 <section class="card"><h2>Produtos e estoque</h2><div class="bar"><input id="search" type="search" aria-label="Pesquisar produto" placeholder="Buscar por produto ou categoria"><select id="stockfilter" aria-label="Exibição do estoque"><option value="">Todos os produtos</option><option value="out">Sem estoque</option><option value="limited">Estoque controlado</option><option value="free">Estoque livre</option><option value="off">Indisponíveis</option></select></div><p id="matching" class="muted"></p><p><a href="/cardapio" target="_blank" rel="noopener">Ver cardápio público</a> · <a href="/api/admin/cardapio/exportar">Exportar cardápio para publicação</a></p><button id="newproduct">Novo produto</button><div id="products"></div></section></section>
 <section id="finance" class="card" hidden><label>Data de referência <input id="day" type="date"></label><div class="fields"><button id="report">Relatório diário</button><button id="monthly">Relatório mensal</button><button id="cash">Fechar caixa (dinheiro)</button></div><div id="reportout" aria-live="polite"></div></section>
-<section id="settings" class="card" hidden><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div><details class="install-guide">
+<section id="settings" class="card" hidden><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas e do estúdio</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div><details class="install-guide">
 <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5"/></svg>Instalar Átrio Gestão</summary>
 <button type="button" class="primary" hidden>Instalar neste aparelho</button>
 <p><strong>iPhone</strong> · Abra esta página no Safari. Toque em Compartilhar e depois em Adicionar à Tela de Início. Se aparecer a opção Abrir como App da Web, deixe-a ativada. Toque em Adicionar.</p>
@@ -64,6 +64,28 @@
 <p>Use a senha do painel. É preciso estar conectado à internet.</p>
 </details></section>
 </div></div></main>
+<dialog id="addition" aria-labelledby="addTitle" style="width:min(94vw,510px);max-height:90dvh;overflow:auto">
+  <form id="addForm">
+    <div class="split"><h2 id="addTitle">Adicionar item</h2><button id="addCancel" type="button" aria-label="Fechar">✕</button></div>
+    <p id="addPlace"></p>
+    <label>Cliente e pedido de referência<select id="addParent" required></select></label>
+    <label>Buscar no cardápio<input type="search" id="addSearch" placeholder="Ex. cerveja" autocomplete="off"></label>
+    <label>Produto<select id="addProduct" required></select></label>
+    <div id="addOptions"></div>
+    <label>Quantidade<input id="addQty" type="number" min="1" max="20" step="1" value="1" required></label>
+    <label>Observação<input id="addNote" maxlength="300" placeholder="Opcional"></label>
+    <label>Destino<select id="addStage" required>
+      <option value="prep">Enviar para preparo</option>
+      <option value="served">Já entregue · só lançar na conta</option>
+    </select></label>
+    <p id="addError" role="alert"></p>
+    <button class="primary" id="addConfirm">Confirmar</button>
+  </form>
+</dialog>
+<dialog id="recipeDialog" aria-labelledby="dishName" style="width:min(92vw,560px);max-height:85vh;overflow:auto;overflow-wrap:anywhere">
+  <form method="dialog" class="split"><strong>Ficha de preparo</strong><button>Fechar</button></form>
+  <div id="recipeBody"></div>
+</dialog>
 <dialog id="payment" aria-labelledby="caption">
 <form id="sale">
 <div class="split"><h2 id="caption">Receber comanda</h2><button type="button" id="dismiss" aria-label="Cancelar">✕</button></div>
@@ -74,4 +96,4 @@
 <p class="muted">Registre somente valores já recebidos. Este lançamento é manual e não aciona o PagBank.</p>
 <button class="primary" id="accept">Confirmar recebimento</button>
 </form></dialog>
-<script src="/static/panel2.js?v=310"></script><script src="/static/instalar.js"></script></body></html>
+<script src="/static/panel2.js?v=323"></script><script src="/static/instalar.js"></script></body></html>

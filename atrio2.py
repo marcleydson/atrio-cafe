@@ -20,6 +20,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return target
     with db() as c:
         version = c.execute('PRAGMA user_version').fetchone()[0]
+        needs_snapshot = version >= 3 and 'team_mode' not in {
+            row['name'] for row in c.execute('PRAGMA table_info(tabs)')}
+    if needs_snapshot:
+        snapshot = backup('antes-atrio-30-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+        with sqlite3.connect(snapshot) as check:
+            if check.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                raise RuntimeError('Falha na verificação do backup anterior ao Átrio 3.0')
+        app.logger.warning('Átrio 3.0: backup pré-migração verificado')
     if version < 2:
         backup('antes-v2-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
     if version == 2 and not (backups / 'pre-v23.db').exists():
@@ -37,12 +45,18 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         fields['order_items'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
                                      equipment="TEXT NOT NULL DEFAULT ''",
                                      prep_status='TEXT', prep_started='TEXT')
+        fields['orders'].update(panel_parent='INTEGER', panel_key='TEXT')
+        fields['tabs'] = {'studio_location': 'TEXT', 'team_mode': 'INTEGER NOT NULL DEFAULT 0'}
+        fields['products'].update(recipe='TEXT', steps='TEXT', vessel='TEXT')
+        fields['order_items'].update(list_unit='INTEGER', team_unit='INTEGER')
         for table, cols in fields.items():
             have = {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
             for col, typ in cols.items():
                 if col not in have:
                     c.execute(f'ALTER TABLE {table} ADD COLUMN {col} {typ}')
                     if col=='team_price': c.execute('UPDATE products SET team_price=price')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS panel_once ON orders(panel_key) WHERE panel_key IS NOT NULL')
+        c.execute('CREATE INDEX IF NOT EXISTS panel_links ON orders(panel_parent) WHERE panel_parent IS NOT NULL')
         for sql in [
             'CREATE TABLE IF NOT EXISTS categories(name TEXT PRIMARY KEY, position INTEGER NOT NULL DEFAULT 0)',
             'CREATE TABLE IF NOT EXISTS members(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,pin TEXT NOT NULL DEFAULT "")',
@@ -182,27 +196,166 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 c.execute('UPDATE products SET stock=stock-? WHERE id=?',(qty,pid))
             result.append((p,qty,unit,', '.join(chosen)))
         return result
+    STUDIO = 8  # Public QR identifier only. Each studio tab has its own negative slot.
+
+    @app.get('/estudio')
+    def studio_page():
+        code = request.args.get('qr', '')
+        if online and not valid_table_code(STUDIO, code):
+            abort(404)
+        response = make_response(render_template('index.html', table=STUDIO, table_code=code))
+        response.headers.update({'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer',
+                                 'X-Robots-Tag':'noindex'})
+        return response
+
+    def location(d):
+        place = d.get('location')
+        if place not in ('Recepção','Espera','Maca'):
+            raise ValueError('Escolha onde você está no estúdio.')
+        if place == 'Maca':
+            number = str(d.get('bed','')).strip()
+            if number and (not number.isdecimal() or len(number)>2):
+                raise ValueError('Confira o número da maca.')
+            if number:
+                place += ' ' + number
+        return place
+
+    def open_tab(c, table, name, d):
+        if table == STUDIO:
+            place = location(d)
+            # A name alone must never grant access to another studio tab.
+            prior = d.get('previous')
+            if isinstance(prior,str) and prior:
+                tab = c.execute("""SELECT t.id,t.team_mode FROM tabs t JOIN orders o ON o.tab_id=t.id
+                    WHERE t.closed_at IS NULL AND t.studio_location=? AND o.customer=?
+                    AND o.tracking=?""",(place,name,prior)).fetchone()
+                if tab:
+                    return tab
+            table = c.execute('SELECT -COALESCE(MAX(id),0)-1 FROM tabs').fetchone()[0]
+        else:
+            place = None
+            tab = c.execute('SELECT id,team_mode FROM tabs WHERE table_no=? AND closed_at IS NULL',(table,)).fetchone()
+            if tab:
+                return tab
+        tid = c.execute('INSERT INTO tabs(table_no,opened_at,studio_location) VALUES(?,?,?)',
+                        (table,now(),place)).lastrowid
+        return tid, False
+
+    def insert_items(c,oid,selected,team):
+        for p,q,price,custom in selected:
+            team_price = p['team_price'] + price - p['price']
+            if team and not 0 < team_price <= price:
+                raise ValueError('Confira o preço de equipe com o balcão.')
+            c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price))
+
+    @app.get('/api/admin/additions')
+    @protected()
+    def additions():
+        with db() as c:
+            products=rows(c,"""SELECT id,name,category,flavor,price,team_price,options,stock
+                FROM products WHERE available=1 AND (stock IS NULL OR stock>0)
+                ORDER BY category,name""")
+            for product in products:
+                product['options']=json.loads(product['options'])
+            return jsonify(products=products,key=secrets.token_hex(20))
+
+    @app.post('/api/admin/tabs/<int:tid>/add')
+    @protected()
+    def add_to_tab(tid):
+        d=payload()
+        parent=integer(d.get('parent'),1)
+        key=d.get('key')
+        delivered=d.get('delivered')
+        if not isinstance(key,str) or len(key)!=40 or type(delivered) is not bool:
+            return error('Confira o lançamento.')
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            existing=c.execute('SELECT id,tab_id,panel_parent FROM orders WHERE panel_key=?',(key,)).fetchone()
+            if existing:
+                if existing['tab_id']!=tid or existing['panel_parent']!=parent:
+                    return error('Confira os lançamentos antes de tentar novamente.',409)
+                return jsonify(ok=True,order_id=existing['id'],duplicate=True)
+            target=c.execute("""SELECT t.team_mode,o.customer FROM tabs t JOIN orders o ON o.tab_id=t.id
+                WHERE t.id=? AND t.closed_at IS NULL AND o.id=? AND o.panel_parent IS NULL""",
+                (tid,parent)).fetchone()
+            if not target:
+                return error('A comanda foi encerrada ou o pedido pertence a outra comanda.',409)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
+                if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
+                    return error('Há um pagamento em andamento.',409)
+            selected=selection(c,[d.get('item')])
+            status='Entregue' if delivered else 'Novo'
+            oid=c.execute("""INSERT INTO orders(tab_id,customer,note,created_at,status,panel_parent,panel_key)
+                          VALUES(?,?,?,?,?,?,?)""",(tid,target['customer'],str(d.get('note',''))[:300],
+                          now(),status,parent,key)).lastrowid
+            insert_items(c,oid,selected,target['team_mode'])
+            total=c.execute('SELECT qty*unit_price FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
+            if total!=d.get('total') or bool(target['team_mode'])!=d.get('team'):
+                raise ValueError('O preço mudou. Feche e abra novamente para conferir o valor.')
+            audit(c,'item pelo painel',dict(comanda=tid,pedido=oid,origem=parent,status=status,total=total))
+        return jsonify(ok=True,order_id=oid),201
+
     def place():
         if not allow_event('order'):return error('Aguarde antes de enviar outro pedido',429)
-        d=payload(); table=integer(d.get('table'),1,7);name=str(d.get('name','')).strip()[:60]
+        d=payload(); table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60]
         if online and not valid_table_code(table, d.get('table_code')):
             return error('Escaneie o QR Code da mesa para fazer o pedido.', 403)
         if not name:return error('Informe seu nome')
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
             selected=selection(c,d.get('items'))
-            t=c.execute('SELECT id FROM tabs WHERE table_no=? AND closed_at IS NULL',(table,)).fetchone()
-            tid=t[0] if t else c.execute('INSERT INTO tabs(table_no,opened_at) VALUES(?,?)',(table,now())).lastrowid
+            tid, team = open_tab(c, table, name, d)
             token=secrets.token_urlsafe(24)
             oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
-            for p,q,price,custom in selected:
-                c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment) VALUES(?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment']))
+            insert_items(c,oid,selected,team)
             audit(c,'pedido',{'id':oid,'mesa':table})
         return jsonify(ok=True,order_id=oid,tracking=token),201
     replace('create_order',place)
     def tab_total(c,tid):
         return c.execute("SELECT COALESCE(SUM(qty*unit_price),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
     def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=?',(tid,)).fetchone()[0]
+    @app.post('/api/admin/tabs/<int:tid>/team')
+    @protected()
+    def set_team(tid):
+        d = payload()
+        enabled = d.get('enabled')
+        if type(enabled) is not bool:
+            return error('Escolha a tabela de preços.')
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            tab = c.execute('SELECT team_mode FROM tabs WHERE id=? AND closed_at IS NULL',(tid,)).fetchone()
+            if not tab or paid(c,tid) or bool(tab[0]) == enabled:
+                return error('Confira a comanda. Só é possível alterar antes de receber.',409)
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
+                if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
+                    return error('Há um pagamento em andamento.',409)
+            items = rows(c, """SELECT i.id,qty,list_unit,team_unit FROM order_items i
+                JOIN orders o ON o.id=i.order_id WHERE o.tab_id=? AND o.status<>'Cancelado'
+                ORDER BY i.id""",(tid,))
+            if not items or any(not i['list_unit'] or not i['team_unit'] or
+                                not 0 < i['team_unit'] <= i['list_unit'] for i in items):
+                return error('Há itens antigos ou sem preço de equipe válido. Confira o cadastro.',409)
+            if d.get('items') != [i['id'] for i in items]:
+                return error('A comanda mudou. Confira os itens.',409)
+            key = 'team_unit' if enabled else 'list_unit'
+            c.executemany('UPDATE order_items SET unit_price=? WHERE id=?',
+                          [(i[key],i['id']) for i in items])
+            c.execute('UPDATE tabs SET team_mode=? WHERE id=?',(enabled,tid))
+            original = sum(i['qty']*i['list_unit'] for i in items)
+            audit(c,'preço de equipe',dict(comanda=tid,ativo=enabled,original=original,
+                                          desconto=original-tab_total(c,tid)))
+        return jsonify(ok=True)
+
+    @app.get('/api/admin/recipe/<int:pid>')
+    @protected()
+    def recipe(pid):
+        with db() as c:
+            row = c.execute("""SELECT image,recipe,steps,vessel,ingredients,volume,equipment,
+                                prep_minutes FROM products WHERE id=?""",(pid,)).fetchone()
+            if not row:
+                return error('Produto indisponível.',404)
+            return jsonify(dict(row))
+
     def customer_accounts(c, tid):
         return rows(c, '''
             SELECT o.customer, SUM(i.qty*i.unit_price) AS total,
@@ -219,8 +372,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             c.execute('BEGIN')
             tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
             for t in tabs:
-                t['orders']=rows(c,'SELECT id,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
-                for o in t['orders']:o['items']=rows(c,'SELECT id,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
+                t['orders']=rows(c,'SELECT id,panel_parent,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
+                for o in t['orders']:o['items']=rows(c,'SELECT id,product_id,list_unit,team_unit,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
                 t['people']=customer_accounts(c,t['id'])
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
                 t['unassigned']=t['received']-sum(p['received'] for p in t['people'])
@@ -373,7 +526,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 row=c.execute('SELECT * FROM products WHERE id=?',(pid,)).fetchone()
                 if row:old={k:row[k] for k in row.keys() if k!='image'}
                 if not c.execute('UPDATE products SET '+','.join(x+'=?' for x in cols.split(','))+' WHERE id=?',(*vals,pid)).rowcount:return error('Produto não encontrado',404)
+            for field in ('recipe','steps','vessel'):
+                if field in d:
+                    value = str(d[field]).strip()
+                    if len(value)>5000:
+                        raise ValueError('Reduza o texto da ficha para 5.000 caracteres por campo.')
+                    c.execute('UPDATE products SET '+field+'=? WHERE id=?',(value,pid))
             new={k:v for k,v in zip(cols.split(','),vals) if k!='image'}
+            new.update({k:d[k] for k in ('recipe','steps','vessel') if k in d})
             audit(c,'produto',{'id':pid,'before':old,'after':new,'photo':bool(d.get('image'))})
         return jsonify(ok=True,id=pid)
     replace('edit_product',product);replace('add_product',product)
@@ -394,11 +554,13 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     @app.post('/api/alerts')
     def alert():
         if not allow_event('alert'):return error('Aguarde antes de enviar outra solicitação',429)
-        d=payload();table=integer(d.get('table'),1,7);name=str(d.get('name','')).strip()[:60];kind=d.get('kind')
+        d=payload();table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60];kind=d.get('kind')
         if online and not valid_table_code(table, d.get('table_code')):
             return error('Escaneie o QR Code da mesa para chamar o balcão.', 403)
         if not name or kind not in ('Atendente','Conta','Tatuagem','Piercing'):return error('Informe nome e solicitação')
         with db() as c:
+            if table == STUDIO:
+                name = location(d) + ' · ' + name
             c.execute('INSERT INTO alerts(table_no,customer,kind,message,created_at) VALUES(?,?,?,?,?)',(table,name,kind,str(d.get('message',''))[:500],now()))
         return jsonify(ok=True)
     @app.post('/api/admin/alerts/<int:aid>')
@@ -413,7 +575,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         with db() as c:
             c.execute('BEGIN')
             pay=rows(c,"SELECT method,SUM(amount) total FROM payments WHERE substr(datetime(created_at,'-3 hours'),1,?)=? GROUP BY method ORDER BY total DESC",(len(period),period))
-            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*unit_cost) cost FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(datetime(o.created_at,'-3 hours'),1,?)=? GROUP BY product_name""",(len(period),period))
+            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*COALESCE(list_unit,unit_price)) original,SUM(qty*unit_cost) cost FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(datetime(o.created_at,'-3 hours'),1,?)=? GROUP BY product_name""",(len(period),period))
             cash=rows(c,'SELECT * FROM cash_closings WHERE substr(day,1,?)=?',(len(period),period))
             return jsonify(payments=pay,items=items,cash=cash)
     replace('report',report)
@@ -444,10 +606,10 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         from urllib.parse import urlsplit
         base=request.args.get('base','').rstrip('/')
         u=urlsplit(base)
-        if not 1<=table<=7 or u.scheme not in ('http','https') or not u.netloc or u.path or u.query or u.fragment:return error('Endereço inválido')
+        if not 1<=table<=STUDIO or u.scheme not in ('http','https') or not u.netloc or u.path or u.query or u.fragment:return error('Endereço inválido')
         if online and u.scheme != 'https':
             return error('Use o endereço HTTPS do sistema online.')
-        link = base + '/mesa/' + str(table)
+        link = base + ('/estudio' if table == STUDIO else '/mesa/' + str(table))
         if online:
             link += '?qr=' + table_code(table)
         return Response(qrcode.make(link,image_factory=SvgPathImage).to_string(),

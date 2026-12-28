@@ -73,13 +73,39 @@ function orderTime(s){
 function action(o,status,label,item=null){
   return `<button data-order="${o.id}" data-status="${status}" data-revision="${o.revision}" ${label==='Enviar para preparo'?'data-acknowledge':''} ${item===null?'':`data-item="${item}"`}>${label}</button>`;
 }
+function placeLabel(number,location){
+  return number>0 && number<=7?'Mesa '+number:'Estúdio'+(location?' · '+safe(location):'');
+}
+function dish(i){
+  const name=`${i.qty} × ${safe(i.product_name)}`;
+  return i.product_id?`<button data-recipe="${i.id}">${name} · Ver ficha</button>`:name;
+}
+async function openRecipe(id){
+  const order=state.tabs.flatMap(t=>t.orders).find(o=>o.items.some(i=>i.id===id));
+  if(!order)throw Error('Pedido já encerrado.');
+  const item=order.items.find(i=>i.id===id);
+  const p=await api('/api/admin/recipe/'+item.product_id);
+  const lines=(value,tag)=>`<${tag}>${(value||'Ainda não cadastrado').split('\n').filter(x=>x.trim()).map(x=>`<li>${safe(x)}</li>`).join('')}</${tag}>`;
+  const meta=[p.vessel,p.volume,p.equipment,p.prep_minutes?p.prep_minutes+' min':''].filter(Boolean);
+  $('recipeBody').innerHTML=`<h2 id="dishName">${safe(item.product_name)}</h2>
+    <p>Pedido #${order.id} · ${item.qty} un. · Receita para 1 unidade</p>
+    ${item.customization?`<p><b>Personalização</b> · ${safe(item.customization)}</p>`:''}
+    ${order.note?`<p><b>Observação do pedido</b> · ${safe(order.note)}</p>`:''}
+    ${p.image?`<img src="${safe(p.image)}" alt="" style="width:100%;max-height:180px;object-fit:contain">`:''}
+    <p>${meta.map(safe).join(' · ')}</p>
+    <h3>Ingredientes e medidas</h3>${lines(p.recipe||p.ingredients,'ul')}
+    <h3>Modo de preparo</h3>${lines(p.steps,'ol')}
+    ${!p.steps||!p.recipe?'<p>Complete a ficha em Cardápio e estoque.</p>':''}`;
+  $('recipeDialog').showModal();
+  $('recipeDialog').scrollTop=0;
+}
 function orderHeader(o){
-  return `<strong>#${o.id} · Mesa ${o.table} · ${safe(o.customer)}</strong> <span class="pill">${safe(o.status)}</span>
+  return `<strong>#${o.id} · ${placeLabel(o.table,o.studio_location)} · ${safe(o.customer)}${o.panel_parent?' · Balcão':''}</strong> <span class="pill">${safe(o.status)}</span>
     <small> · ${orderTime(o.created_at)}</small>`;
 }
 function orderSummary(o){
   return `<div class="order ${o.status==='Novo'?'order-new':''}">${orderHeader(o)}
-    <ul>${o.items.map(i=>`<li>${i.qty} × ${safe(i.product_name)} ${safe(i.customization)} · ${safe(i.status)}</li>`).join('')}</ul>
+    <ul>${o.items.map(i=>`<li>${dish(i)} ${safe(i.customization)} · ${safe(i.status)}</li>`).join('')}</ul>
     ${o.note?`<p>${safe(o.note)}</p>`:''}
     ${o.status==='Novo'?action(o,'Em preparo','Enviar para preparo'):''}
     ${o.status==='Pronto'?action(o,'Entregue','Entregar pedido'):''}
@@ -100,7 +126,7 @@ function productionOrder(o){
         clock=latestStart?`<strong data-clock="${latestStart-i.prep_minutes*60000}" data-clock-kind="start"></strong>`
           :delay>0?`<small>Iniciar cerca de ${delay} min depois do item mais demorado.</small>`:'<small>Iniciar primeiro.</small>';
       }
-      return `<div class="order"><strong>${i.qty} × ${safe(i.product_name)}</strong> · ${safe(i.status)}
+      return `<div class="order"><strong>${dish(i)}</strong> · ${safe(i.status)}
       <p>${[i.customization,i.equipment,i.prep_minutes?`${i.prep_minutes} min`:''].filter(Boolean).map(safe).join(' · ')}</p>
       ${clock} ${nextAction[i.status]?action(o,stages[stages.indexOf(i.status)+1],nextAction[i.status],i.id):''}</div>`;
     }).join('')}</article>`;
@@ -115,12 +141,97 @@ function clocks(){
       :remaining>0?`Restam ${time}`:`Tempo previsto atingido · +${time}`;
   });
 }
+function teamControl(tab){
+  const items=tab.orders.filter(o=>o.status!=='Cancelado').flatMap(o=>o.items);
+  const original=items.reduce((v,i)=>v+i.qty*i.list_unit,0);
+  const team=items.reduce((v,i)=>v+i.qty*i.team_unit,0);
+  const current=tab.team_mode?`<p><b>Equipe</b> · Original ${money(original)} · Desconto ${money(original-team)}</p>`:'';
+  if(tab.received||!items.length)return current;
+  if(items.some(i=>!i.team_unit||i.team_unit>i.list_unit))return current+'<small>Preço de equipe indisponível para um ou mais itens.</small>';
+  return current+`<button data-team="${tab.id}">${tab.team_mode?'Desfazer preço de equipe':'Aplicar preço de equipe'} · ${money(tab.team_mode?original:team)}</button>`;
+}
+async function openAddition(tid){
+  const tab=state.tabs.find(t=>t.id===tid);
+  if(!connected||!tab)throw Error('Atualize a comanda antes de lançar.');
+  const {products,key}=await api('/api/admin/additions');
+  const form=$('addForm'), modal=$('addition'), customer=$('addParent'), list=$('addProduct');
+  const options=$('addOptions'), submit=$('addConfirm'), search=$('addSearch');
+  const parents=tab.orders.filter(o=>!o.panel_parent).reverse();
+  const single=new Set(parents.map(o=>o.customer)).size===1;
+  form.reset();
+  $('addError').textContent='';
+  $('addPlace').textContent=placeLabel(tab.table_no,tab.studio_location)+' · Comanda #'+tid+(tab.team_mode?' · Preço de equipe':'');
+  customer.replaceChildren(new Option('Escolha quem pediu',''));
+  for(const o of parents){
+    customer.add(new Option(o.customer+' · #'+o.id+' · '+o.items.map(i=>i.product_name).join(', ')+(o.status==='Cancelado'?' (cancelado)':''),o.id));
+  }
+  if(single)customer.value=parents.find(o=>o.status!=='Cancelado')?.id||parents[0].id;
+  const unit=p=>tab.team_mode?p.team_price:p.price;
+  const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const selected=()=>products.find(p=>p.id===Number(list.value));
+  const extras=()=>Array.from(options.querySelectorAll('input:checked:not(#standardMilk)'),el=>selected().options[+el.value]);
+  const total=()=>Number($('addQty').value)*(unit(selected())+extras().reduce((v,x)=>v+x.price,0));
+  let saving=false;
+  function preview(){
+    submit.disabled=saving||!selected()||!customer.value||!$('addQty').validity.valid;
+    submit.textContent=selected()?'Adicionar · '+money(total()):'Adicionar item';
+  }
+  function customize(){
+    const p=selected();
+    options.innerHTML=(p?.options||[]).map((x,i)=>`<label class="check"><input type="${x.group==='leite'?'radio':'checkbox'}" name="extra-${safe(x.group)}" value="${i}"> ${safe(x.name)} (+${money(x.price)})</label>`).join('');
+    if(p?.options.some(x=>x.group==='leite'))options.insertAdjacentHTML('afterbegin','<label class="check"><input type="radio" name="extra-leite" value="-1" id="standardMilk"> Leite padrão</label>');
+    $('addQty').max=Math.min(20,p?.stock??20);
+    preview();
+  }
+  function choices(){
+    const query=normalize(search.value.trim());
+    const prior=new Set(tab.orders.filter(o=>(o.panel_parent||o.id)===+customer.value&&o.status!=='Cancelado').flatMap(o=>o.items.map(i=>i.product_id)));
+    const matches=products.filter(p=>normalize([p.name,p.flavor,p.category].join(' ')).includes(query));
+    matches.sort((a,b)=>Number(prior.has(b.id))-Number(prior.has(a.id)));
+    list.replaceChildren(new Option(matches.length?'Escolha o produto':'Nenhum produto encontrado',''));
+    for(const p of matches)list.add(new Option((prior.has(p.id)?'Já pedido · ':'')+[p.name,p.flavor,money(unit(p))].filter(Boolean).join(' · '),p.id));
+    if(matches.length===1&&query)list.value=matches[0].id;
+    customize();
+  }
+  customer.onchange=search.oninput=choices;
+  list.onchange=customize;
+  options.onchange=$('addQty').oninput=preview;
+  $('addCancel').onclick=()=>modal.close();
+  modal.oncancel=e=>{if(saving)e.preventDefault()};
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(saving||submit.disabled)return;
+    const data={key,parent:+customer.value,team:!!tab.team_mode,total:total(),
+      item:{id:selected().id,qty:+$('addQty').value,options:extras().map(x=>x.name)},
+      note:$('addNote').value,delivered:$('addStage').value==='served'};
+    saving=true;
+    for(const el of form.elements)el.disabled=true;
+    try{
+      const result=await api('/api/admin/tabs/'+tid+'/add','POST',data);
+      modal.close();
+      await refresh();
+      if(result.duplicate)alert('O pedido #'+result.order_id+' já estava lançado. Confira a comanda.');
+    }catch(err){
+      $('addError').textContent=err.message;
+    }finally{
+      saving=false;
+      for(const el of form.elements)el.disabled=false;
+      preview();
+    }
+  };
+  choices();
+  modal.showModal();
+  modal.scrollTop=0;
+}
+
 function cashierTab(tab){
   const path='/balcao/comandas/'+tab.id;
   const active=tab.orders.some(o=>!['Entregue','Cancelado'].includes(o.status));
   return `<details class="tab" data-expand="cash-${tab.id}">
-    <summary>Mesa ${tab.table_no} · #${tab.id} · Saldo ${money(tab.balance)}</summary>
+    <summary>${placeLabel(tab.table_no,tab.studio_location)} · #${tab.id} · Saldo ${money(tab.balance)}</summary>
     <p>Total ${money(tab.total)} · Pago ${money(tab.received)}</p>
+    <button data-add-tab="${tab.id}">+ Adicionar item</button>
+    ${teamControl(tab)}
     ${tab.unassigned?`<p>${money(tab.unassigned)} registrado sem identificação do cliente.</p>`:''}
     ${tab.people.map((person,index)=>`<section class="order">
       <h3>${safe(person.customer)}</h3>
@@ -137,13 +248,13 @@ function cashierTab(tab){
   </details>`;
 }
 function tabs(){
-  const orders=state.tabs.flatMap(t=>t.orders.map(o=>({...o,table:t.table_no})))
+  const orders=state.tabs.flatMap(t=>t.orders.map(o=>({...o,table:t.table_no,studio_location:t.studio_location})))
     .sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)||a.id-b.id);
   const live=orders.filter(o=>!['Entregue','Cancelado'].includes(o.status));
   const newOrders=live.filter(o=>o.status==='Novo');
   const notices=[
-    ...newOrders.map(o=>({id:'o'+o.id,at:o.created_at,kind:'Pedido',html:`Pedido #${o.id} · Mesa ${o.table} · ${safe(o.customer)} ${action(o,'Em preparo','Enviar para preparo')}`})),
-    ...state.alerts.map(a=>({id:'a'+a.id,at:a.created_at,kind:a.kind,html:`${safe(a.kind)} · Mesa ${a.table_no} · ${safe(a.customer)} ${safe(a.message)} <button data-resolve="${a.id}">Atendido</button>`}))
+    ...newOrders.map(o=>({id:'o'+o.id,at:o.created_at,kind:'Pedido',html:`Pedido #${o.id} · ${placeLabel(o.table,o.studio_location)} · ${safe(o.customer)} ${action(o,'Em preparo','Enviar para preparo')}`})),
+    ...state.alerts.map(a=>({id:'a'+a.id,at:a.created_at,kind:a.kind,html:`${safe(a.kind)} · ${placeLabel(a.table_no,a.studio_location)} · ${safe(a.customer)} ${safe(a.message)} <button data-resolve="${a.id}">Atendido</button>`}))
   ].sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
   const key=notices.map(n=>n.id).join(',');
   pendingKind=notices.find(n=>!pendingKey.split(',').includes(n.id))?.kind||notices[0]?.kind;
@@ -155,7 +266,8 @@ function tabs(){
   updateRegion('alerts',notices.map(n=>`<div class="notice tab order-new"><strong>${orderTime(n.at)}</strong> · ${n.html}</div>`).join('')||'<p>Sem pedidos novos ou chamados.</p>');
   updateRegion('queue',live.map(orderSummary).join('')||'<p>Nenhum pedido em andamento.</p>');
   updateRegion('tabs',state.tabs.map(t=>`<details class="tab" data-expand="table-${t.id}">
-    <summary>Mesa ${t.table_no} · Comanda #${t.id} · Saldo ${money(t.balance)}</summary>
+    <summary>${placeLabel(t.table_no,t.studio_location)} · Comanda #${t.id} · Saldo ${money(t.balance)}</summary>
+    <button data-add-tab="${t.id}">+ Adicionar item</button>
     ${orders.filter(o=>o.table===t.table_no).map(orderSummary).join('')}</details>`).join('')||'<p>Nenhuma comanda aberta.</p>');
   updateRegion('prep',live.map(productionOrder).join('')||'<p>Nenhum pedido em produção.</p>');
   updateRegion('accounts',state.tabs.map(cashierTab).join('')||'<p>Nenhuma comanda aberta.</p>');
@@ -184,6 +296,7 @@ function refresh(full=false){
     }catch(e){
       connected=false;
       if(e.status===401||$('dashboard').hidden){
+        if($('addition').open)$('addition').close();
         if($('payment').open)$('payment').close();
         $('login').hidden=false;
         $('dashboard').hidden=true;
@@ -208,7 +321,11 @@ $('password').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefaul
 $('logout').onclick=async()=>{await api('/api/logout','POST',{});location.reload()};
 function input(label,key,value='',type='text'){return `<label>${label}<input data-key="${key}" type="${type}" value="${safe(value)}"></label>`}
 function catalog(){$('categories').innerHTML=catalogData.categories.map((c,n)=>`<p>${safe(c.name)} · Ordem ${c.position} <button data-category="${n}">Editar</button></p>`).join('');$('products').innerHTML=catalogData.products.map(p=>editor(p)).join('')}
-function editor(p={}){return `<details class="tab" data-product="${p.id||0}"><summary>${safe(p.name||'Novo produto')} · ${money(p.price||0)} · Estoque ${p.stock??'livre'}</summary><div class="fields">${input('Nome','name',p.name)}<label>Categoria<select data-key="category">${catalogData.categories.map(c=>`<option ${p.category===c.name?'selected':''}>${safe(c.name)}</option>`).join('')}</select></label>${['price','cost'].map((k,i)=>input(['Preço cliente (R$)','Custo (R$)'][i],k,((p[k]||0)/100).toFixed(2),'number')).join('')}${input('Estoque (vazio = livre)','stock',p.stock??'','number')}${input('Tempo de preparo (min)','prep_minutes',p.prep_minutes??0,'number')}${input('Equipamento','equipment',p.equipment)}${input('Volume','volume',p.volume)}${input('Sabor do dia','flavor',p.flavor)}${input('Ingredientes','ingredients',p.ingredients)}${input('Alérgenos','allergens',p.allergens)}<label>Disponível<input data-key="available" type="checkbox" ${p.available!==0?'checked':''}></label></div><label>Descrição<textarea data-key="description">${safe(p.description)}</textarea></label><label>Foto (até 1 MB)<input type="file" accept="image/jpeg,image/png,image/webp" data-photo></label>${p.image?`<img class="food" src="${safe(p.image)}" alt=""><label class="check"><input type="checkbox" data-remove> Remover foto</label>`:''}<label>Adicionais: um por linha, formato Nome | preço em R$ | leite ou extra<textarea data-key="options">${safe(JSON.parse(p.options||'[]').map(o=>o.name+' | '+(o.price/100).toFixed(2)+' | '+o.group).join('\n'))}</textarea></label><button data-save="${p.id||0}" class="primary">Salvar produto</button></details>`}
+function editor(p={}){return `<details class="tab" data-product="${p.id||0}"><summary>${safe(p.name||'Novo produto')} · ${money(p.price||0)} · Estoque ${p.stock??'livre'}</summary><div class="fields">${input('Nome','name',p.name)}<label>Categoria<select data-key="category">${catalogData.categories.map(c=>`<option ${p.category===c.name?'selected':''}>${safe(c.name)}</option>`).join('')}</select></label>${['price','cost'].map((k,i)=>input(['Preço cliente (R$)','Custo (R$)'][i],k,((p[k]||0)/100).toFixed(2),'number')).join('')}${input('Preço equipe (R$) · vazio usa preço cliente','team_price',p.team_price==null?'':(p.team_price/100).toFixed(2),'number')}${input('Estoque (vazio = livre)','stock',p.stock??'','number')}${input('Tempo de preparo (min)','prep_minutes',p.prep_minutes??0,'number')}${input('Equipamento','equipment',p.equipment)}${input('Volume','volume',p.volume)}${input('Sabor do dia','flavor',p.flavor)}${input('Ingredientes','ingredients',p.ingredients)}${input('Alérgenos','allergens',p.allergens)}<label>Disponível<input data-key="available" type="checkbox" ${p.available!==0?'checked':''}></label></div><fieldset><legend>Ficha de preparo · uso interno</legend>
+${input('Copo ou xícara','vessel',p.vessel)}
+<label>Ingredientes e medidas para uma unidade (um por linha)<textarea rows="4" data-key="recipe" maxlength="5000">${safe(p.recipe)}</textarea></label>
+<label>Modo de preparo (uma etapa por linha)<textarea rows="5" data-key="steps" maxlength="5000">${safe(p.steps)}</textarea></label>
+</fieldset><label>Descrição<textarea data-key="description">${safe(p.description)}</textarea></label><label>Foto (até 1 MB)<input type="file" accept="image/jpeg,image/png,image/webp" data-photo></label>${p.image?`<img class="food" src="${safe(p.image)}" alt=""><label class="check"><input type="checkbox" data-remove> Remover foto</label>`:''}<label>Adicionais: um por linha, formato Nome | preço em R$ | leite ou extra<textarea data-key="options">${safe(JSON.parse(p.options||'[]').map(o=>o.name+' | '+(o.price/100).toFixed(2)+' | '+o.group).join('\n'))}</textarea></label><button data-save="${p.id||0}" class="primary">Salvar produto</button></details>`}
 $('newproduct').onclick=()=>{$('products').insertAdjacentHTML('afterbegin',editor());$('products').firstElementChild.open=true};
 function cents(s){if(s===null||String(s).trim()==='')throw Error('Informe um valor');let n=Number(String(s).replace(',','.'));if(!Number.isFinite(n)||n<0)throw Error('Valor inválido');return Math.round(n*100)}
 function receive(balance,who){
@@ -259,6 +376,16 @@ async function editCategory(c){let name=prompt('Nome da categoria',c?.name||'');
 $('newcat').onclick=()=>editCategory().catch(e=>alert(e.message));
 document.addEventListener('click',async e=>{let b=e.target.closest('button');if(!b)return;try{
 if((b.dataset.resolve||b.dataset.order||b.dataset.pay)&&!connected)throw Error('Aguarde a reconexão do painel.');
+if(b.dataset.addTab)await openAddition(+b.dataset.addTab);
+if(b.dataset.recipe)await openRecipe(+b.dataset.recipe);
+if(b.dataset.team){
+  if(!connected)throw Error('Aguarde a reconexão do painel.');
+  const tab=state.tabs.find(t=>t.id===+b.dataset.team);
+  const items=tab.orders.filter(o=>o.status!=='Cancelado').flatMap(o=>o.items).map(i=>i.id).sort((a,b)=>a-b);
+  if(!confirm(b.textContent+'? A mudança vale para toda a comanda e os próximos itens.'))return;
+  await api('/api/admin/tabs/'+tab.id+'/team','POST',{enabled:!tab.team_mode,items});
+  await refresh();
+}
 if(b.dataset.resolve){await api('/api/admin/alerts/'+b.dataset.resolve,'POST',{});await refresh()}
 if(b.dataset.order){let reason=b.dataset.status==='Cancelado'?prompt('Justificativa do cancelamento'):'';if(reason===null)return;await api('/api/admin/orders/'+b.dataset.order,'PATCH',{status:b.dataset.status,reason,revision:Number(b.dataset.revision),item_id:b.dataset.item?Number(b.dataset.item):null,acknowledge:b.hasAttribute('data-acknowledge')});await refresh()}
 if(b.dataset.pay){
@@ -268,7 +395,7 @@ if(b.dataset.pay){
     const person=tab.people[b.dataset.person];
     const balance=person?person.total-person.received:tab.balance;
     if(!balance&&!confirm('Encerrar esta comanda?'))return;
-    const entries=balance?await receive(balance,'Mesa '+tab.table_no+(person?' · '+person.customer:'')):[];
+    const entries=balance?await receive(balance,placeLabel(tab.table_no,tab.studio_location)+(person?' · '+person.customer:'')):[];
     if(entries===null)return;
     await api('/api/admin/tabs/'+tab.id+'/close','POST',{
       payments:entries, customer:person?.customer, expected_balance:balance, expected_received:tab.received,
@@ -279,7 +406,7 @@ if(b.dataset.pay){
   }finally{b.disabled=false}
 }
 if(b.dataset.category!==undefined)await editCategory(catalogData.categories[+b.dataset.category]);
-if(b.dataset.save!==undefined){let el=b.closest('details'),id=+b.dataset.save,d={};el.querySelectorAll('[data-key]').forEach(x=>d[x.dataset.key]=x.type==='checkbox'?x.checked:x.value);for(let k of ['price','cost'])d[k]=cents(d[k]);d.team_price=catalogData.products.find(p=>p.id===id)?.team_price??d.price;d.prep_minutes=Number(d.prep_minutes);d.stock=d.stock===''?null:Number(d.stock);d.options=d.options.split('\n').filter(x=>x.trim()).map(x=>{let [name,price,group]=x.split('|').map(s=>s.trim());return{name,price:cents(price),group}});let f=el.querySelector('[data-photo]').files[0];d.image=f?await photo(f):el.querySelector('[data-remove]')?.checked?'':catalogData.products.find(p=>p.id===id)?.image||'';await api('/api/admin/products'+(id?'/'+id:''),id?'PATCH':'POST',d);await refresh(true);alert('Produto salvo')}
+if(b.dataset.save!==undefined){let el=b.closest('details'),id=+b.dataset.save,d={};el.querySelectorAll('[data-key]').forEach(x=>d[x.dataset.key]=x.type==='checkbox'?x.checked:x.value);for(let k of ['price','cost'])d[k]=cents(d[k]);d.team_price=d.team_price.trim()?cents(d.team_price):d.price;d.prep_minutes=Number(d.prep_minutes);d.stock=d.stock===''?null:Number(d.stock);d.options=d.options.split('\n').filter(x=>x.trim()).map(x=>{let [name,price,group]=x.split('|').map(s=>s.trim());return{name,price:cents(price),group}});let f=el.querySelector('[data-photo]').files[0];d.image=f?await photo(f):el.querySelector('[data-remove]')?.checked?'':catalogData.products.find(p=>p.id===id)?.image||'';await api('/api/admin/products'+(id?'/'+id:''),id?'PATCH':'POST',d);await refresh(true);alert('Produto salvo')}
 }catch(err){if(err.status===409)await refresh();alert(err.message)}});
 $('audit').onclick=async()=>{try{let a=await api('/api/admin/audit');$('auditout').innerHTML=a.map(x=>`<p>${safe(x.created_at)} · ${safe(x.actor)} · ${safe(x.action)} · ${safe(x.details)}</p>`).join('')}catch(e){alert(e.message)}};
 $('day').value=localDay();
@@ -292,7 +419,7 @@ async function closedTabs(){
   $('closedout').innerHTML=records.map(tab=>{
     const path='/balcao/comandas/'+tab.id;
     const time=new Date(tab.closed_at).toLocaleString('pt-BR');
-    return `<p>Comanda #${tab.id} · Mesa ${tab.table_no} · ${safe(tab.customer||'')} · ${safe(time)}<br>
+    return `<p>Comanda #${tab.id} · ${placeLabel(tab.table_no,tab.studio_location)} · ${safe(tab.customer||'')} · ${safe(time)}<br>
       <a href="${path}/recibo" target="_blank" rel="noopener">Recibo</a> ·
       <a href="${path}/consumacao" target="_blank" rel="noopener">Comprovante de consumação</a>
       ${tab.customers.map(person=>`<br><a href="${path}/recibo?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Recibo de ${safe(person.customer)}</a>`).join('')}</p>`;
@@ -310,8 +437,9 @@ function liveOverview(){
   const tabs=state.tabs, orders=tabs.flatMap(t=>t.orders).filter(o=>!['Entregue','Cancelado'].includes(o.status));
   $('date').textContent=new Date().toLocaleDateString('pt-BR',{weekday:'long',day:'numeric',month:'long',timeZone:zone});
   $('balance').textContent=money(sum(tabs,'balance'));
-  $('occupied').textContent=tabs.length+' / 7';
-  $('free').textContent=(7-tabs.length)+' livres';
+  const occupied=tabs.filter(t=>t.table_no>0).length;
+  $('occupied').textContent=occupied+' / 7';
+  $('free').textContent=(7-occupied)+' livres';
   $('active').textContent=orders.length;
   $('ready').textContent='Para entregar · '+orders.filter(o=>o.status==='Pronto').length;
   const html=Array.from({length:7},(_,i)=>{
@@ -368,7 +496,7 @@ async function report(month){
     const total=sum(r.items),cost=sum(r.items,'cost');
     out.innerHTML='<h2>Resumo de '+period.split('-').reverse().join('/')+'</h2>'+
       '<div class="pair"><div><h3>Recebido · '+money(sum(r.payments))+'</h3>'+breakdown(r.payments)+'</div>'+
-      '<div><h3>Pedidos do período</h3><p>Valor dos itens · '+money(total)+'</p><p>Custo cadastrado · '+money(cost)+'</p><p><b>Margem bruta estimada · '+money(total-cost)+'</b></p><p class="muted">Inclui comandas abertas. A estimativa depende dos custos cadastrados e não desconta despesas operacionais.</p></div></div>'+
+      '<div><h3>Pedidos do período</h3><p>Valor original · '+money(sum(r.items,'original'))+'</p><p>Desconto de equipe · '+money(sum(r.items,'original')-total)+'</p><p>Valor dos itens · '+money(total)+'</p><p>Custo cadastrado · '+money(cost)+'</p><p><b>Margem bruta estimada · '+money(total-cost)+'</b></p><p class="muted">Inclui comandas abertas. A estimativa depende dos custos cadastrados e não desconta despesas operacionais.</p></div></div>'+
       '<h3>Produtos pedidos</h3><div class="scroll"><table><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor</th><th>Custo</th><th>Margem</th></tr></thead><tbody>'+
       r.items.sort((a,b)=>b.total-a.total).map(p=>'<tr><td>'+safe(p.product_name)+'</td><td>'+p.qty+'</td><td>'+money(p.total)+'</td><td>'+money(p.cost)+'</td><td>'+money(p.total-p.cost)+'</td></tr>').join('')+
       '</tbody></table></div>'+(!r.items.length?'Sem pedidos no período.':'')+'<h3>Fechamentos</h3>'+
