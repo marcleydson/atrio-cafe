@@ -3,10 +3,126 @@ import os, secrets, sqlite3, json, threading, time
 import base64
 import hashlib
 import hmac
+import re, shutil
+from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timedelta
 from functools import wraps
 from flask import request, jsonify, session, render_template, abort, make_response
+
+# Keep automatic copies bounded in count and by the free space on their disk.
+# Manual and pre-migration snapshots are deliberately outside this policy.
+_AUTO_NAME = re.compile(r'auto-[0-9]{8}-[0-9]{2}[.]db')
+_AUTO_LIMIT = 24
+_AUTO_MIN_VALID = 2
+_MIB = 1024 * 1024
+
+
+def _backup_valid(path):
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        return False
+    if any(Path(str(path)+suffix).exists() for suffix in ('-journal', '-wal', '-shm')):
+        return False
+    try:
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1', uri=True)) as c:
+            return (c.execute('PRAGMA quick_check').fetchall() == [('ok',)] and
+                    {'products', 'tabs', 'orders'} <=
+                    {row[0] for row in c.execute('SELECT name FROM sqlite_master')})
+    except sqlite3.Error:
+        return False
+
+
+def _discard_auto(path):
+    # Only callers that have already selected an exact automatic name use this helper.
+    path.unlink(missing_ok=True)
+    for suffix in ('-journal', '-wal', '-shm'):
+        sidecar = Path(str(path)+suffix)
+        if sidecar.is_file() and not sidecar.is_symlink():
+            sidecar.unlink()
+
+
+def maintain_automatic_backup(db, database_path, backups, *, clock=None, validated=None):
+    """One maintenance pass. Stage/verify before publishing; never touch the live DB."""
+    backups = Path(backups).resolve()
+    database_path = Path(database_path).resolve()
+    stamp = (clock or datetime.now()).strftime('%Y%m%d-%H')
+    target = backups / ('auto-'+stamp+'.db')
+    cache = validated if validated is not None else {}
+
+    # Only our own unpublished files from previous interrupted attempts.
+    for p in backups.iterdir():
+        if p.name.endswith('.partial') and _AUTO_NAME.fullmatch(p.name[:-8]) and p.is_file() and not p.is_symlink():
+            _discard_auto(p)
+    paths = sorted((p for p in backups.iterdir()
+                    if _AUTO_NAME.fullmatch(p.name) and p.is_file() and not p.is_symlink()),
+                   reverse=True)
+    valid, invalid = [], []
+    for p in paths:
+        st = p.stat()
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        # Journal sidecars can invalidate a cached check.
+        checked = cache.get(p) == key and not any(
+            Path(str(p)+suffix).exists() for suffix in ('-journal', '-wal', '-shm'))
+        if checked or _backup_valid(p):
+            valid.append(p)
+            cache[p] = key
+        else:
+            invalid.append(p)
+            cache.pop(p, None)
+    for p in list(cache):
+        if p not in valid:
+            cache.pop(p, None)
+
+    # A successful, verified file for this hour is the only reason to skip a copy.
+    needs_copy = target not in valid
+    if len(valid) >= _AUTO_MIN_VALID:
+        for p in invalid:
+            _discard_auto(p)
+
+    # Allow room for the live database/WAL and an additional staged snapshot.
+    usage = shutil.disk_usage(backups)
+    reserve = max(64*_MIB, min(256*_MIB, usage.total//5))
+    wal = Path(str(database_path)+'-wal')
+    try:
+        wal_size = wal.stat().st_size
+    except FileNotFoundError:
+        wal_size = 0
+    estimate = max(database_path.stat().st_size + wal_size,
+                   max((p.stat().st_size for p in valid), default=0))
+    required = reserve + (estimate if needs_copy else 0)
+    limit = _AUTO_LIMIT - int(needs_copy)
+    while len(valid) > _AUTO_MIN_VALID and (
+            len(valid) > limit or shutil.disk_usage(backups).free < required):
+        oldest = valid.pop()
+        _discard_auto(oldest)
+        cache.pop(oldest, None)
+    if shutil.disk_usage(backups).free < required:
+        raise OSError('Espaço insuficiente para backup seguro; cópias válidas preservadas')
+    if not needs_copy:
+        return False
+
+    # The temporary path is never mistaken for a completed backup. A retry in the
+    # same hour can replace an old zero-byte or corrupt file, only after validation.
+    partial = Path(str(target)+'.partial')
+    if partial.exists() or partial.is_symlink() or target.is_symlink():
+        raise OSError('Caminho de backup inesperado')
+    try:
+        with closing(db()) as src, closing(sqlite3.connect(partial)) as dst:
+            src.backup(dst)
+        if not _backup_valid(partial):
+            raise RuntimeError('Backup automático falhou na verificação de integridade')
+        if target.exists():
+            # An invalid old file may still exist if fewer than two valid copies
+            # were available. No successful target is removed.
+            if _backup_valid(target):
+                return False
+            _discard_auto(target)
+        os.replace(partial, target)
+        return True
+    finally:
+        if partial.is_file() and not partial.is_symlink():
+            _discard_auto(partial)
+
 
 METHODS = ('Pix','Dinheiro','Crédito','Débito')
 def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
@@ -92,11 +208,16 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         if version < 3:
             c.execute('PRAGMA user_version=3')
     def automatic():
+        validated = {}
+        first_pass = True
         while True:
             try:
-                name='auto-'+datetime.now().strftime('%Y%m%d-%H')
-                if not (backups/(name+'.db')).exists(): backup(name)
-                for p in sorted(backups.glob('auto-*.db'))[:-168]: p.unlink()
+                created = maintain_automatic_backup(db, DB, backups, validated=validated)
+                if created or first_pass:
+                    app.logger.warning('Backup automático verificado (%s); até 24 cópias; %d MiB livres',
+                                       'nova cópia' if created else 'cópia existente',
+                                       shutil.disk_usage(backups).free//_MIB)
+                    first_pass = False
             except Exception: app.logger.exception('Falha no backup')
             time.sleep(600)
     if not os.environ.get('ATRIO_TEST'): threading.Thread(target=automatic,daemon=True).start()
