@@ -334,6 +334,9 @@ function catalog(){$('categories').innerHTML=catalogData.categories.map((c,n)=>`
 function shopHint(box){
   const shop=box.querySelector('[data-key="category"]').value===catalogData.shop_category;
   box.querySelector('[data-shop-help]').hidden=!shop;
+  const multi=shop||photosOf(box).length>1;
+  box.querySelector('[data-photo]').multiple=multi;
+  box.querySelector('[data-limit]').textContent=multi?'Até 6 fotos. A primeira é a capa.':'Uma foto de capa.';
   const stock=box.querySelector('[data-key="stock"]');
   if(shop&&box.dataset.product==='0'&&stock.value===''){
     stock.value='1';
@@ -359,7 +362,7 @@ ${['Fora da seleção','Participar do rodízio','Fixar em Da casa'].map((label,i
 ${input('Copo ou xícara','vessel',p.vessel)}
 <label>Ingredientes e medidas para uma unidade (um por linha)<textarea rows="4" data-key="recipe" maxlength="5000">${safe(p.recipe)}</textarea></label>
 <label>Modo de preparo (uma etapa por linha)<textarea rows="5" data-key="steps" maxlength="5000">${safe(p.steps)}</textarea></label>
-</fieldset><label>Descrição<textarea data-key="description">${safe(p.description)}</textarea></label><label>Foto (até 1 MB)<input type="file" accept="image/jpeg,image/png,image/webp" data-photo></label>${p.image?`<img class="food" src="${safe(p.image)}" alt=""><label class="check"><input type="checkbox" data-remove> Remover foto</label>`:''}<label>Adicionais: um por linha, formato Nome | preço em R$ | leite ou extra<textarea data-key="options">${safe(JSON.parse(p.options||'[]').map(o=>o.name+' | '+(o.price/100).toFixed(2)+' | '+o.group).join('\n'))}</textarea></label><button data-save="${p.id||0}" class="primary">Salvar produto</button></details>`}
+</fieldset><label>Descrição<textarea data-key="description">${safe(p.description)}</textarea></label>${photoEditor(p)}<label>Adicionais: um por linha, formato Nome | preço em R$ | leite ou extra<textarea data-key="options">${safe(JSON.parse(p.options||'[]').map(o=>o.name+' | '+(o.price/100).toFixed(2)+' | '+o.group).join('\n'))}</textarea></label><button data-save="${p.id||0}" class="primary">Salvar produto</button></details>`}
 $('newproduct').onclick=()=>{$('products').insertAdjacentHTML('afterbegin',editor());$('products').firstElementChild.open=true};
 function cents(s){if(s===null||String(s).trim()==='')throw Error('Informe um valor');let n=Number(String(s).replace(',','.'));if(!Number.isFinite(n)||n<0)throw Error('Valor inválido');return Math.round(n*100)}
 function receive(balance,who){
@@ -405,7 +408,69 @@ function receive(balance,who){
     add(balance);modal.showModal();
   });
 }
-async function photo(f){if(f.size>1000000)throw Error('Use foto de até 1 MB');return new Promise((ok,no)=>{let r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)})}
+function thumbnails(images){
+  return images.map((src,i)=>`<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0">
+    <img src="${safe(src)}" loading="lazy" alt="Foto ${i+1}" width="72" height="72" style="object-fit:contain;border-radius:8px">
+    ${i?'<button type="button" data-cover>Usar como capa</button>':'<strong>Capa</strong>'}
+    <button type="button" data-drop aria-label="Remover foto ${i+1}">Remover</button></div>`).join('');
+}
+function photosOf(box){
+  return [...box.querySelectorAll('[data-thumbs] img')].map(img=>img.getAttribute('src'));
+}
+function photoEditor(p){
+  const multi=p.category===catalogData.shop_category||p.gallery?.length;
+  return `<fieldset data-gallery><legend>Fotos</legend>
+    <small data-limit>${multi?'Até 6 fotos. A primeira é a capa.':'Uma foto de capa.'}</small>
+    <div data-thumbs>${thumbnails([p.image,...(p.gallery||[])].filter(Boolean))}</div>
+    <label>Selecionar fotos<input type="file" accept="image/*" data-photo ${multi?'multiple':''}></label>
+    <small data-progress role="status"></small></fieldset>`;
+}
+async function resizePhoto(file){
+  const url=URL.createObjectURL(file),img=new Image();
+  try{
+    img.src=url;
+    await img.decode();
+    const canvas=document.createElement('canvas');
+    for(const width of [1600,1200,900]){
+      const scale=Math.min(1,width/Math.max(img.naturalWidth,img.naturalHeight));
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      const data=canvas.toDataURL('image/jpeg',.86);
+      if(data.startsWith('data:image/jpeg;')&&data.length<1000000)return data;
+    }
+    throw Error();
+  }finally{URL.revokeObjectURL(url)}
+}
+document.addEventListener('change',async e=>{
+  const input=e.target;
+  if(!input.matches('[data-photo]'))return;
+  const box=input.closest('details'),files=[...input.files],images=input.multiple?photosOf(box):[];
+  input.value='';
+  if(!files.length)return;
+  if(images.length+files.length>6)return alert('O limite é de 6 fotos por peça.');
+  const field=input.closest('fieldset'),save=box.querySelector('[data-save]'),status=field.querySelector('[data-progress]');
+  field.disabled=save.disabled=true;
+  try{
+    for(const [i,file] of files.entries()){
+      status.textContent='Preparando foto '+(i+1)+' de '+files.length+'…';
+      images.push(await resizePhoto(file));
+    }
+    field.querySelector('[data-thumbs]').innerHTML=thumbnails(images);
+  }catch{alert('Não foi possível abrir uma das fotos. Tente novamente em JPEG ou PNG.')}
+  finally{status.textContent='';field.disabled=save.disabled=false}
+});
+document.addEventListener('click',e=>{
+  const btn=e.target.closest('[data-cover],[data-drop]');
+  if(!btn)return;
+  const list=btn.closest('[data-thumbs]'),images=photosOf(list.parentElement);
+  const [selected]=images.splice([...list.children].indexOf(btn.parentElement),1);
+  if(btn.hasAttribute('data-cover'))images.unshift(selected);
+  list.innerHTML=thumbnails(images);
+});
+
 async function editCategory(c){let name=prompt('Nome da categoria',c?.name||'');if(name===null)return;let pos=prompt('Ordem de exibição',c?.position??0);if(pos===null)return;let del=c&&confirm('Excluir esta categoria? (Cancelar para apenas salvar)');await api('/api/admin/categories','POST',{old:c?.name,name,position:Number(pos),delete:!!del});await refresh(true)}
 $('newcat').onclick=()=>editCategory().catch(e=>alert(e.message));
 document.addEventListener('click',async e=>{let b=e.target.closest('button');if(!b)return;try{
@@ -443,7 +508,12 @@ if(b.dataset.category!==undefined)await editCategory(catalogData.categories[+b.d
 if(b.dataset.save!==undefined){let el=b.closest('details'),id=+b.dataset.save,d={};el.querySelectorAll('[data-key]').forEach(x=>d[x.dataset.key]=x.type==='checkbox'?x.checked:x.value);for(let k of ['price','cost'])d[k]=cents(d[k]);d.team_price=d.team_price.trim()?cents(d.team_price):d.price;d.house=Number(d.house);
 const active=catalogData.products.find(x=>x.featured&&x.id!==id);
 if(d.featured&&active&&!confirm('Substituir '+active.name+' por '+d.name+' no destaque principal?'))return;
-d.prep_minutes=Number(d.prep_minutes);d.stock=d.stock===''?null:Number(d.stock);d.options=d.options.split('\n').filter(x=>x.trim()).map(x=>{let [name,price,group]=x.split('|').map(s=>s.trim());return{name,price:cents(price),group}});let f=el.querySelector('[data-photo]').files[0];d.image=f?await photo(f):el.querySelector('[data-remove]')?.checked?'':catalogData.products.find(p=>p.id===id)?.image||'';await api('/api/admin/products'+(id?'/'+id:''),id?'PATCH':'POST',d);await refresh(true);alert('Produto salvo')}
+d.prep_minutes=Number(d.prep_minutes);d.stock=d.stock===''?null:Number(d.stock);d.options=d.options.split('\n').filter(x=>x.trim()).map(x=>{let [name,price,group]=x.split('|').map(s=>s.trim());return{name,price:cents(price),group}});const original=catalogData.products.find(p=>p.id===id);
+const pics=photosOf(el);
+if(original?.gallery?.length||el.querySelector('[data-photo]').multiple||pics.length>1){
+  d.photos=pics;
+}else d.image=pics[0]||'';
+await api('/api/admin/products'+(id?'/'+id:''),id?'PATCH':'POST',d);await refresh(true);alert('Produto salvo')}
 }catch(err){if(err.status===409)await refresh();alert(err.message)}});
 $('audit').onclick=async()=>{try{let a=await api('/api/admin/audit');$('auditout').innerHTML=a.map(x=>`<p>${safe(x.created_at)} · ${safe(x.actor)} · ${safe(x.action)} · ${safe(x.details)}</p>`).join('')}catch(e){alert(e.message)}};
 $('day').value=localDay();

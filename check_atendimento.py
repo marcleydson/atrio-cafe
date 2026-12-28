@@ -130,9 +130,20 @@ def check(folder):
     def piece():
         return next((p for p in ana.get('/api/products').json if p['id']==7),None)
     assert piece()['retail']
+    photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    assert save_product(7,photos=[photo]*6).status_code==200
+    links=piece()['gallery']
+    assert len(links)==5 and ana.get(links[0]).mimetype=='image/png'
+    assert save_product(7,photos=[photo]*7,name='Invalid').status_code==400
+    assert save_product(2,photos=[links[0]]).status_code==400
+    assert piece()['name']=='Quadro' and piece()['gallery']==links
+    assert save_product(7,photos=[links[1],photo]).status_code==200
+    link=piece()['gallery'][0]
+    assert piece()['image']==photo and ana.get(links[0]).status_code==404
     art=[dict(id=7,qty=1)]
     a=order(ana,4,items=art)
     assert a.status_code==201 and not piece()
+    assert ana.get(link).status_code==404 and admin.get(link).status_code==200
     assert tracked(ana,a)['items'][0]['retail']==1
     assert order(bia,4,items=art).status_code==400
     def update(r,**data):

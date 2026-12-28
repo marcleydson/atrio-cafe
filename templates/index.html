@@ -93,9 +93,14 @@
  </form>
 </dialog>
 <dialog id="viewer" aria-label="Foto ampliada">
- <button id="closeViewer" type="button" autofocus>Fechar ×</button>
+ <div style="display:flex;align-items:center;justify-content:space-between;padding:0 12px">
+ <div id="photoNav" style="align-items:center;gap:12px">
+ <button id="photoBack" type="button" aria-label="Foto anterior" style="min-width:44px;min-height:44px">←</button>
+ <span id="photoCount" aria-live="polite"></span>
+ <button id="photoNext" type="button" aria-label="Próxima foto" style="min-width:44px;min-height:44px">→</button></div>
+ <button id="closeViewer" type="button" autofocus>Fechar ×</button></div>
  <img id="largePhoto" alt="">
 </dialog>
 <script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script>
-<script src="/static/mesa.js?v=306"></script>
+<script src="/static/mesa.js?v=307"></script>
 </body></html>
