@@ -17,7 +17,7 @@
 <p id="error" role="alert" hidden></p>
 <section id="home" data-page>
  <div id="feature" aria-live="polite">Carregando o cardápio…</div>
- <div class="row"><h2>Da casa</h2><button class="link" data-go="catalog">Ver cardápio →</button></div>
+ <div class="row"><h2 id="houseTitle">Da casa</h2><button class="link" data-go="catalog">Ver cardápio →</button></div>
  <div id="highlights"></div>
 </section>
 <section id="catalog" data-page hidden>
@@ -32,6 +32,7 @@
  <h1>Carrinho</h1>
  <div id="cart"></div>
  <button data-go="catalog" class="link">+ Escolher mais itens</button>
+ <div id="pairing" hidden></div>
  <div id="checkout">
  <label>Observações<textarea id="note" maxlength="300" rows="2" placeholder="Algum pedido especial?"></textarea></label>
  <div class="row"><h2>Total</h2><b id="total"></b></div>
@@ -88,5 +89,5 @@
  </form>
 </dialog>
 <script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script>
-<script src="/static/mesa.js?v=303"></script>
+<script src="/static/mesa.js?v=304"></script>
 </body></html>
