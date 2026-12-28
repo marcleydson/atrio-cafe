@@ -1,40 +1,92 @@
 <!doctype html>
-<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Átrio Café — Cardápio</title><link rel="stylesheet" href="/static/style.css?v=230"><style>
-.table-categories{position:sticky;top:0;z-index:2;background:#f4efe7;padding:.45rem 0;border-bottom:1px solid #ddd1c2}
-.table-category-options{display:flex;overflow-x:auto;gap:.4rem;padding:.1rem .2rem .25rem}
-.table-category-options button{flex:none;white-space:nowrap}
-.table-category-options button[aria-pressed=true]{background:#68472f;color:#fff;border-color:#68472f}
-.tracked{border-bottom:1px solid #ddcfc1;padding:1rem 0}
-.tracked p{margin:.25rem 0;color:#68472f}
-.tracked ul{padding:0;list-style:none}
-.tracked li{display:flex;justify-content:space-between;gap:.6rem;margin:.45rem 0}
-.tracked li span:first-child{overflow-wrap:anywhere}
-.tracked li span:last-child{white-space:nowrap}
-.tracked small{display:block;color:#68472f}
-</style></head>
-<body><header class="menu-art"><img class="logo" src="/static/logo.jpg?v=201" alt="Átrio Café"><small>Seu momento, seu café.</small></header>
-<main><div class="card"><h2>Bem-vindo à Átrio!</h2><p id="tablelabel"></p>{% if table == 8 %}
-<label>Onde você está?
-<select id="location"><option value="">Escolha o local</option><option>Recepção</option><option>Espera</option><option>Maca</option></select></label>
-<label id="bedLabel" hidden>Número da maca (opcional)<input id="bed" inputmode="numeric" maxlength="2"></label>
-<small>Use o mesmo celular, nome e local para continuar sua comanda.</small>
-{% endif %}<label>Seu nome <input id="customer" maxlength="60" placeholder="Como podemos chamar você?"></label><div class="fields"><button data-alert="Atendente">Chamar atendente</button><button data-alert="Conta">Solicitar conta</button></div><p id="alertmsg" role="status"></p></div>
-<section id="tracking" class="card" tabindex="-1" aria-labelledby="tracking-heading" hidden>
-  <h2 id="tracking-heading">Meus pedidos</h2>
-  <p>Aqui aparecem seus pedidos deste navegador e os itens que o balcão acrescentou a eles enquanto a comanda está aberta.</p>
-  <div id="tracking-status" aria-live="polite"></div>
-</section><div id="table-menu">
-  <nav id="table-categories" class="table-categories" aria-label="Categorias do cardápio" hidden>
-    <div class="table-category-options"></div>
-  </nav>
-  <div id="menu"></div>
-</div><div class="card"><h2>Seu pedido <span id="count" class="muted"></span></h2><div id="cart"></div><label>Observações <textarea id="note" maxlength="300"></textarea></label><div class="total"><strong>Total</strong><strong id="total">R$ 0,00</strong></div><button id="send" class="primary">Confirmar pedido</button><p id="message" role="status"></p></div>
-<footer class="imperio-footer">
-  <p>Tatuagem e piercing · <a href="https://www.instagram.com/imperio_arts/" target="_blank" rel="noopener">@imperio_arts</a></p>
-  <details><summary>Pedir orçamento</summary>
-    <label>Conte sua ideia <textarea id="idea" maxlength="500"></textarea></label>
-    <div class="fields"><button data-alert="Tatuagem">Tatuagem</button><button data-alert="Piercing">Piercing</button></div>
-    <p id="quotemsg" role="status"></p>
-  </details>
-</footer></main>
-<button id="sticky" class="primary sticky">Ver pedido</button><script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script><script src="/static/menu2.js?v=323"></script></body></html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1c100c">
+<title>Átrio Café · Cardápio</title>
+<link rel="stylesheet" href="/static/mesa.css?v=301">
+</head>
+<body>
+<header>
+ <button data-go="home" class="brand" aria-label="Átrio Café, início"><i></i>Átrio Café</button>
+ <span id="tablelabel">{% if table == 8 %}Estúdio{% elif table %}Mesa {{ '%02d'|format(table) }}{% else %}Prévia{% endif %}</span>
+</header>
+<main>
+{% if not table %}<p class="muted">Para pedir, escaneie o QR Code no Átrio.</p>{% endif %}
+<p id="error" role="alert" hidden></p>
+<section id="home" data-page>
+ <div id="feature" aria-live="polite">Carregando o cardápio…</div>
+ <div class="row"><h2>Da casa</h2><button class="link" data-go="catalog">Ver cardápio →</button></div>
+ <div id="highlights"></div>
+</section>
+<section id="catalog" data-page hidden>
+ <h1>Cardápio</h1>
+ <div class="filter">
+ <input type="search" id="search" placeholder="Buscar no cardápio" aria-label="Buscar no cardápio">
+ <nav id="categories" aria-label="Categorias"></nav>
+ </div>
+ <div id="menu"></div>
+</section>
+<section id="basket" data-page hidden>
+ <h1>Carrinho</h1>
+ <div id="cart"></div>
+ <button data-go="catalog" class="link">+ Escolher mais itens</button>
+ <div id="checkout">
+ <label>Observações<textarea id="note" maxlength="300" rows="2" placeholder="Algum pedido especial?"></textarea></label>
+ <div class="row"><h2>Total</h2><b id="total"></b></div>
+ </div>
+</section>
+<section id="orders" data-page hidden>
+ <h1>Meus pedidos</h1>
+ <p class="muted">Pedidos deste navegador e itens acrescentados pelo balcão durante a comanda.</p>
+ <p id="trackingNotice" role="status"></p>
+ <div id="tracking" hidden><div id="tracking-status"></div></div>
+ <p id="empty">Você ainda não fez um pedido.</p>
+ <button data-go="catalog" class="link">Voltar ao cardápio →</button>
+ <button data-go="help" class="wide">Atendimento e conta</button>
+</section>
+<section id="help" data-page hidden><h1>Atendimento</h1></section>
+<div id="identity" hidden>
+ <label>Seu nome<input id="customer" maxlength="60" placeholder="Como podemos chamar você?" autocomplete="given-name"></label>
+ {% if table == 8 %}
+ <label>Onde você está?<select id="location"><option value="">Escolha o local</option><option>Recepção</option><option>Espera</option><option>Maca</option></select></label>
+ <label id="bedLabel" hidden>Número da maca (opcional)<input id="bed" inputmode="numeric" maxlength="2"></label>
+ <small>Use o mesmo nome e local para continuar sua comanda.</small>
+ {% endif %}
+</div>
+<div id="sendbox" hidden>
+ <button id="send" class="gold wide">Confirmar pedido</button>
+ <p id="message" role="status"></p>
+</div>
+<div id="service" hidden>
+ <button class="gold wide" data-alert="Atendente">Chamar atendente</button>
+ <button class="wide" data-alert="Conta">Solicitar conta</button>
+ <p id="alertmsg" role="status"></p>
+ <details><summary>Império Arts · Pedir orçamento</summary>
+ <label>Conte sua ideia<textarea id="idea" maxlength="500"></textarea></label>
+ <button data-alert="Tatuagem">Tatuagem</button> <button data-alert="Piercing">Piercing</button>
+ <p id="quotemsg" role="status"></p></details>
+ <p><a href="https://www.instagram.com/imperio_arts/" target="_blank" rel="noopener">@imperio_arts</a></p>
+</div>
+</main>
+<footer>
+ <button id="account" data-go="orders">Minha conta</button>
+ <nav aria-label="Navegação principal">
+ <button data-go="home"><svg viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-7v-7h-4v7H3Z"/></svg>Início</button>
+ <button data-go="catalog"><svg viewBox="0 0 24 24"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4Q16 3 12 6v15"/></svg>Cardápio</button>
+ <button data-go="basket"><svg viewBox="0 0 24 24"><path d="M2 3h3l3 13h11l3-10H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg><span id="badge" hidden></span>Carrinho</button>
+ <button data-go="orders"><svg viewBox="0 0 24 24"><path d="M9 5H4v17h16V5h-5M8 11h8m-8 5h6"/><rect x="9" y="2" width="6" height="5" rx="2"/></svg>Pedidos</button>
+ <button data-go="help"><svg viewBox="0 0 24 24"><path d="M2 18h20M4 15a8 8 0 1 1 16 0ZM12 7V4m-2 0h4"/></svg>Atendimento</button>
+ </nav>
+</footer>
+<dialog id="product" aria-labelledby="productName">
+ <form id="custom">
+ <button id="close" type="button" aria-label="Fechar">×</button>
+ <div id="detail"></div>
+ <div class="row"><div class="qty"><button type="button" id="less">−</button><b id="quantity">1</b><button type="button" id="more">+</button></div><button class="gold" id="add"></button></div>
+ </form>
+</dialog>
+<script>window.ATRIO_TABLE={{ table|tojson }};window.ATRIO_TABLE_CODE={{ table_code|default(none)|tojson }};</script>
+<script src="/static/mesa.js?v=301"></script>
+</body></html>
