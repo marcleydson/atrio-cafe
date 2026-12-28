@@ -125,6 +125,31 @@ def check(folder):
     assert save_product(3,house=1).status_code==200
     assert save_product(4,house=2).status_code==200
     print('OK: showcase placement, availability, stock and rollback')
+    shop='Arte e Marcenaria'
+    assert save_product(7,category=shop,name='Quadro',price=25000,stock=1).status_code==200
+    def piece():
+        return next((p for p in ana.get('/api/products').json if p['id']==7),None)
+    assert piece()['retail']
+    art=[dict(id=7,qty=1)]
+    a=order(ana,4,items=art)
+    assert a.status_code==201 and not piece()
+    assert tracked(ana,a)['items'][0]['retail']==1
+    assert order(bia,4,items=art).status_code==400
+    def update(r,**data):
+        return admin.patch('/api/admin/orders/'+str(r.json['order_id']),json=data)
+    assert update(a,status='Cancelado',reason='Teste').status_code==200 and piece()
+    mixed=order(ana,4,items=art+[dict(id=2,qty=1)])
+    assert mixed.status_code==201
+    assert update(mixed,status='Em preparo',acknowledge=True).status_code==200
+    tab=tabs()[-1]
+    craft,coffee=tab['orders'][-1]['items']
+    assert craft['retail'] and not coffee['retail'] and tab['total']==25000+coffee['unit_price']
+    assert update(mixed,status='Pronto',item_id=craft['id']).status_code==200
+    for state in ('Em preparo','Pronto'):
+        assert update(mixed,status=state,item_id=coffee['id']).status_code==200
+    assert tracked(ana,mixed)['status']=='Pronto'
+    assert update(mixed,status='Entregue').status_code==200
+    print('OK: studio shop, single stock, cancellation and mixed order')
 
 
 if __name__=='__main__':

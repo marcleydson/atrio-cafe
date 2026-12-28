@@ -34,6 +34,7 @@ const title=p=>[p.name,p.flavor].filter(Boolean).join(' · ');
 const product=id=>products.find(p=>p.id===Number(id));
 function artwork(p){
   if(p.image)return `<img src="${safe(p.image)}" alt="" loading="lazy">`;
+  if(p.retail)return '<svg aria-hidden="true" viewBox="0 0 100 100" stroke="#edbf72" stroke-width="2" fill="none"><rect x="18" y="22" width="64" height="56" rx="3"/><circle cx="60" cy="39" r="6"/><path d="M18 67 39 46 64 72M56 64 70 51 82 63"/></svg>';
   const food=/pao|quiche|bolo|salgado|torta|torrada|misto|sanduiche|queijo/.test(normalize(p.name));
   const drawing=food
     ?'M29 62Q41 25 79 29Q114 29 126 62L115 66Q79 54 42 66ZM43 41Q55 42 59 55M66 32Q76 39 77 51M89 31Q101 39 101 53M32 73Q79 78 124 73'
@@ -47,6 +48,8 @@ function rotate(list){
   return [...list].sort((a,b)=>visitRanks.get(a.id)-visitRanks.get(b.id));
 }
 function showcase(list,recent){
+  const cafe=list.filter(p=>!p.retail||p.featured||p.house);
+  if(cafe.length)list=cafe;
   const preferred=list.filter(p=>!p.house);
   const pool=preferred.length?preferred:list;
   const hero=list.find(p=>p.featured)||pool.find(p=>p.id===recent?.product_id)||
@@ -89,6 +92,12 @@ function filter(){
 }
 async function load(){
   products=await api('/api/products');
+  const shop=products.find(p=>p.retail);
+  $('studioShop').hidden=!shop;
+  if(shop){
+    $('studioShop').textContent=shop.category+' · Ver peças →';
+    $('studioShop').dataset.group=shop.category;
+  }
   const groups=['',...new Set(products.map(p=>p.category))];
   if(!groups.includes(category))category='';
   $('categories').innerHTML=groups.map(c=>`<button data-group="${safe(c)}" aria-pressed="${category===c}">${safe(c||'Todos')}</button>`).join('');
@@ -114,6 +123,7 @@ function openProduct(p,previous){
     ?`<button type="button" id="productPhoto" aria-label="Ampliar foto de ${safe(title(p))}" aria-haspopup="dialog"><img src="${safe(p.image)}" alt="${safe(title(p))}"></button>`
     :`<div class="art">${artwork(p)}</div>`;
   $('detail').innerHTML=`${photo}<h2 id="productName">${safe(title(p))}</h2>
+    ${p.retail?'<small>Peça do estúdio · Retirada no balcão</small>':''}
     <p>${safe(p.description)}</p><small>${safe(p.volume)}</small>
     ${p.ingredients?'<p>Ingredientes · '+safe(p.ingredients)+'</p>':''}
     ${p.allergens?'<p>Alérgenos · '+safe(p.allergens)+'</p>':''}
@@ -142,7 +152,7 @@ function showOrders(){
   const total=orders.reduce((v,o)=>v+(o.total||0),0);
   $('account').textContent=ready?'Meus pedidos · '+money(total):tokens.length?'Atualizando pedidos…':'Minha conta';
   const html=orders.map((o,n)=>`<article class="tracked"><strong>${n?'Pedido anterior':'Último pedido'} · #${o.id}</strong>
-    <p>${o.panel?'Incluído pelo balcão · ':''}${o.status==='Novo'?'Recebido · aguardando preparo':safe(o.status)}</p>
+    <p>${o.panel?'Incluído pelo balcão · ':''}${o.status==='Novo'?(o.items?.every(i=>i.retail)?'Recebido no balcão':'Recebido · aguardando preparo'):safe(o.status)}</p>
     <ul>${(o.items||[]).map((i,j)=>`<li><span>${i.qty} × ${safe(i.product_name)}<small>${safe(i.customization)}</small>
       ${product(i.product_id)&&o.status!=='Cancelado'?`<button class="link" data-open="${i.product_id}" data-repeat="${o.id}-${j}">Pedir novamente</button>`:''}</span><span>${money(i.qty*i.unit_price)}</span></li>`).join('')}</ul>
     ${o.items?'<b>Subtotal · '+money(o.total)+'</b>':'Consultando itens…'}</article>`).join('');
@@ -227,8 +237,12 @@ document.addEventListener('click',async e=>{
     openProduct(product(d.open),last);
   }
   if(d.group!==undefined){
+    if(b.id==='studioShop'){
+      $('search').value='';
+      navigate('catalog');
+    }
     category=d.group;
-    $('categories').querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',String(el===b)));
+    $('categories').querySelectorAll('button').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.group===category)));
     filter();window.scrollTo(0,0);
   }
   if(d.plus!==undefined)cart[+d.plus].qty++;

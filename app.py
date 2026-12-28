@@ -156,7 +156,7 @@ def tracking(token):
   if not order['paid']:
    def details(record):
     record['items']=[dict(row) for row in c.execute('''
-        SELECT product_id,product_name,qty,customization,unit_price FROM order_items
+        SELECT retail,product_id,product_name,qty,customization,unit_price FROM order_items
         WHERE order_id=? ORDER BY id''',(record['id'],))]
     record['total']=0 if record['status']=='Cancelado' else sum(i['qty']*i['unit_price'] for i in record['items'])
     return record

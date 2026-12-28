@@ -42,6 +42,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         fields['products'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
                                   equipment="TEXT NOT NULL DEFAULT ''")
         fields['orders']['revision'] = 'INTEGER NOT NULL DEFAULT 0'
+        fields['order_items']['retail']='INTEGER NOT NULL DEFAULT 0'
         fields['order_items'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
                                      equipment="TEXT NOT NULL DEFAULT ''",
                                      prep_status='TEXT', prep_started='TEXT')
@@ -71,6 +72,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)'
         ]: c.execute(sql)
         c.execute('INSERT OR IGNORE INTO categories(name,position) SELECT category,MIN(id) FROM products GROUP BY category')
+        # Seed once. A later rename or deletion belongs to the administrator.
+        if not c.execute("SELECT 1 FROM settings WHERE key='studio_shop'").fetchone():
+            shop='Arte e Marcenaria'
+            position=c.execute('SELECT MIN(10000,COALESCE(MAX(position),0)+1) FROM categories').fetchone()[0]
+            c.execute('INSERT OR IGNORE INTO categories(name,position) VALUES(?,?)',(shop,position))
+            c.execute("INSERT INTO settings(key,value) VALUES('studio_shop',?)",(shop,))
         if version<2:
             c.execute("""INSERT INTO payments(tab_id,method,amount,created_at)
                 SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price),0),t.closed_at
@@ -171,12 +178,18 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return jsonify(ok=True,role=role)
     replace('login',login)
     replace('panel',lambda:render_template('panel2.html'))
+    def shop_category(c):
+        return c.execute("SELECT value FROM settings WHERE key='studio_shop'").fetchone()[0]
+
     def catalog(team=False):
         with db() as c:
+            shop=shop_category(c)
             result=rows(c,'''SELECT p.id,p.featured,p.house,p.pairing,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
               p.'''+('team_price' if team else 'price')+''' price FROM products p JOIN categories c ON c.name=p.category
               WHERE p.available=1 AND (p.stock IS NULL OR p.stock>0) ORDER BY c.position,c.name,p.id''')
-        for p in result:p['options']=json.loads(p['options'])
+        for p in result:
+            p['options']=json.loads(p['options'])
+            p['retail']=p['category']==shop
         return result
     def menu(team=False):return jsonify(catalog(team))
     replace('products',lambda:menu())
@@ -245,11 +258,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return tid, False
 
     def insert_items(c,oid,selected,team):
+        shop=shop_category(c)
         for p,q,price,custom in selected:
             team_price = p['team_price'] + price - p['price']
             if team and not 0 < team_price <= price:
                 raise ValueError('Confira o preço de equipe com o balcão.')
-            c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price))
+            c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit,retail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price,p['category']==shop))
 
     @app.get('/api/admin/additions')
     @protected()
@@ -258,7 +272,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             products=rows(c,"""SELECT id,name,category,flavor,price,team_price,options,stock
                 FROM products WHERE available=1 AND (stock IS NULL OR stock>0)
                 ORDER BY category,name""")
+            shop=shop_category(c)
             for product in products:
+                product['retail']=product['category']==shop
                 product['options']=json.loads(product['options'])
             return jsonify(products=products,key=secrets.token_hex(20))
 
@@ -376,7 +392,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
             for t in tabs:
                 t['orders']=rows(c,'SELECT id,panel_parent,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
-                for o in t['orders']:o['items']=rows(c,'SELECT id,product_id,list_unit,team_unit,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
+                for o in t['orders']:o['items']=rows(c,'SELECT id,retail,product_id,list_unit,team_unit,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
                 t['people']=customer_accounts(c,t['id'])
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
                 t['unassigned']=t['received']-sum(p['received'] for p in t['people'])
@@ -384,6 +400,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if os.environ.get('ATRIO_TEST')=='1' and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
                 data['sandbox']=rows(c,"SELECT t.table_no, p.state FROM pb_test p JOIN tabs t ON t.id=p.tid WHERE p.state IN ('creating','pending','review')")
             if session['role']=='admin' and request.args.get('operacao')!='1':
+                data['shop_category']=shop_category(c)
                 data['products']=rows(c,'SELECT * FROM products ORDER BY id');data['categories']=rows(c,'SELECT * FROM categories ORDER BY position,name')
         return jsonify(data)
     replace('state',state)
@@ -416,7 +433,10 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 item=c.execute('SELECT * FROM order_items WHERE id=? AND order_id=?',(item_id,oid)).fetchone()
                 if not item:return error('Item não encontrado',404)
                 current=item['prep_status'] or o['status']
-                if status not in stages or stages.index(status)!=stages.index(current)+1:
+                if item['retail']:
+                    if (current,status) not in (('Novo','Pronto'),('Em preparo','Pronto'),('Pronto','Entregue')):
+                        return error('Confira a etapa de entrega da peça.',409)
+                elif status not in stages or stages.index(status)!=stages.index(current)+1:
                     return error('Etapa inválida para o item',409)
                 c.execute('UPDATE order_items SET prep_status=? WHERE order_id=? AND prep_status IS NULL',
                           (o['status'],oid))
@@ -566,6 +586,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             elif old:
                 c.execute('UPDATE categories SET name=?,position=? WHERE name=?',(name,pos,old));c.execute('UPDATE products SET category=? WHERE category=?',(name,old))
             else:c.execute('INSERT INTO categories VALUES(?,?)',(name,pos))
+            if old and old==shop_category(c):
+                c.execute("UPDATE settings SET value=? WHERE key='studio_shop'",('' if d.get('delete') else name,))
             audit(c,'categoria',d)
         return jsonify(ok=True)
     @app.post('/api/alerts')
