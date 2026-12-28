@@ -3,12 +3,142 @@ import os, secrets, sqlite3, json, threading, time
 import base64
 import hashlib
 import hmac
+import re, shutil
+from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timedelta
 from functools import wraps
 from flask import request, jsonify, session, render_template, abort, make_response
 
+# Keep automatic copies bounded in count and by the free space on their disk.
+# Manual and pre-migration snapshots are deliberately outside this policy.
+_AUTO_NAME = re.compile(r'auto-[0-9]{8}-[0-9]{2}[.]db')
+_AUTO_LIMIT = 24
+_AUTO_MIN_VALID = 2
+_MIB = 1024 * 1024
+
+
+def _backup_valid(path):
+    if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
+        return False
+    if any(Path(str(path)+suffix).exists() for suffix in ('-journal', '-wal', '-shm')):
+        return False
+    try:
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1', uri=True)) as c:
+            return (c.execute('PRAGMA quick_check').fetchall() == [('ok',)] and
+                    {'products', 'tabs', 'orders'} <=
+                    {row[0] for row in c.execute('SELECT name FROM sqlite_master')})
+    except sqlite3.Error:
+        return False
+
+
+def _discard_auto(path):
+    # Only callers that have already selected an exact automatic name use this helper.
+    path.unlink(missing_ok=True)
+    for suffix in ('-journal', '-wal', '-shm'):
+        sidecar = Path(str(path)+suffix)
+        if sidecar.is_file() and not sidecar.is_symlink():
+            sidecar.unlink()
+
+
+def maintain_automatic_backup(db, database_path, backups, *, clock=None, validated=None):
+    """One maintenance pass. Stage/verify before publishing; never touch the live DB."""
+    backups = Path(backups).resolve()
+    database_path = Path(database_path).resolve()
+    stamp = (clock or datetime.now()).strftime('%Y%m%d-%H')
+    target = backups / ('auto-'+stamp+'.db')
+    cache = validated if validated is not None else {}
+
+    # Only our own unpublished files from previous interrupted attempts.
+    for p in backups.iterdir():
+        if p.name.endswith('.partial') and _AUTO_NAME.fullmatch(p.name[:-8]) and p.is_file() and not p.is_symlink():
+            _discard_auto(p)
+    paths = sorted((p for p in backups.iterdir()
+                    if _AUTO_NAME.fullmatch(p.name) and p.is_file() and not p.is_symlink()),
+                   reverse=True)
+    valid, invalid = [], []
+    for p in paths:
+        st = p.stat()
+        key = (st.st_ino, st.st_size, st.st_mtime_ns)
+        # Journal sidecars can invalidate a cached check.
+        checked = cache.get(p) == key and not any(
+            Path(str(p)+suffix).exists() for suffix in ('-journal', '-wal', '-shm'))
+        if checked or _backup_valid(p):
+            valid.append(p)
+            cache[p] = key
+        else:
+            invalid.append(p)
+            cache.pop(p, None)
+    for p in list(cache):
+        if p not in valid:
+            cache.pop(p, None)
+
+    # A successful, verified file for this hour is the only reason to skip a copy.
+    needs_copy = target not in valid
+    if len(valid) >= _AUTO_MIN_VALID:
+        for p in invalid:
+            _discard_auto(p)
+
+    # Allow room for the live database/WAL and an additional staged snapshot.
+    usage = shutil.disk_usage(backups)
+    reserve = max(64*_MIB, min(256*_MIB, usage.total//5))
+    wal = Path(str(database_path)+'-wal')
+    try:
+        wal_size = wal.stat().st_size
+    except FileNotFoundError:
+        wal_size = 0
+    estimate = max(database_path.stat().st_size + wal_size,
+                   max((p.stat().st_size for p in valid), default=0))
+    required = reserve + (estimate if needs_copy else 0)
+    limit = _AUTO_LIMIT - int(needs_copy)
+    while len(valid) > _AUTO_MIN_VALID and (
+            len(valid) > limit or shutil.disk_usage(backups).free < required):
+        oldest = valid.pop()
+        _discard_auto(oldest)
+        cache.pop(oldest, None)
+    if shutil.disk_usage(backups).free < required:
+        raise OSError('Espaço insuficiente para backup seguro; cópias válidas preservadas')
+    if not needs_copy:
+        return False
+
+    # The temporary path is never mistaken for a completed backup. A retry in the
+    # same hour can replace an old zero-byte or corrupt file, only after validation.
+    partial = Path(str(target)+'.partial')
+    if partial.exists() or partial.is_symlink() or target.is_symlink():
+        raise OSError('Caminho de backup inesperado')
+    try:
+        with closing(db()) as src, closing(sqlite3.connect(partial)) as dst:
+            src.backup(dst)
+        if not _backup_valid(partial):
+            raise RuntimeError('Backup automático falhou na verificação de integridade')
+        if target.exists():
+            # An invalid old file may still exist if fewer than two valid copies
+            # were available. No successful target is removed.
+            if _backup_valid(target):
+                return False
+            _discard_auto(target)
+        os.replace(partial, target)
+        return True
+    finally:
+        if partial.is_file() and not partial.is_symlink():
+            _discard_auto(partial)
+
+
 METHODS = ('Pix','Dinheiro','Crédito','Débito')
+
+def effective_team_price(regular, team):
+    # An unspecified, zero or higher team price means the regular price.
+    return team if type(team) is int and 0 < team <= regular else regular
+
+
+def recorded_prices(item):
+    # A legacy item without a captured list price keeps the amount originally
+    # charged. Do not derive a historical discount from today's catalog.
+    regular = item['list_unit']
+    if regular is None or regular < 0:
+        return item['unit_price'], item['unit_price']
+    return regular, effective_team_price(regular, item['team_unit'])
+
 def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     app.config['MAX_CONTENT_LENGTH'] = 2_000_000
     root = Path(DB).resolve().parent
@@ -92,11 +222,16 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         if version < 3:
             c.execute('PRAGMA user_version=3')
     def automatic():
+        validated = {}
+        first_pass = True
         while True:
             try:
-                name='auto-'+datetime.now().strftime('%Y%m%d-%H')
-                if not (backups/(name+'.db')).exists(): backup(name)
-                for p in sorted(backups.glob('auto-*.db'))[:-168]: p.unlink()
+                created = maintain_automatic_backup(db, DB, backups, validated=validated)
+                if created or first_pass:
+                    app.logger.warning('Backup automático verificado (%s); até 24 cópias; %d MiB livres',
+                                       'nova cópia' if created else 'cópia existente',
+                                       shutil.disk_usage(backups).free//_MIB)
+                    first_pass = False
             except Exception: app.logger.exception('Falha no backup')
             time.sleep(600)
     if not os.environ.get('ATRIO_TEST'): threading.Thread(target=automatic,daemon=True).start()
@@ -228,7 +363,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         with db() as c:
             shop=shop_category(c)
             result=rows(c,'''SELECT p.id,p.featured,p.house,p.pairing,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
-              p.'''+('team_price' if team else 'price')+''' price FROM products p JOIN categories c ON c.name=p.category
+              '''+('CASE WHEN p.team_price>0 AND p.team_price<=p.price THEN p.team_price ELSE p.price END' if team else 'p.price')+''' price FROM products p JOIN categories c ON c.name=p.category
               WHERE p.available=1 AND (p.stock IS NULL OR p.stock>0) ORDER BY c.position,c.name,p.id''')
             attach_photos(c,result)
         for p in result:
@@ -250,7 +385,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             opts={x['name']:x for x in json.loads(p['options'])}
             if any(x not in opts for x in chosen):raise ValueError('Adicional indisponível')
             if sum(opts[x].get('group')=='leite' for x in chosen)>1:raise ValueError('Escolha apenas um leite')
-            unit=p['team_price' if team else 'price']+sum(opts[x]['price'] for x in chosen)
+            unit=(effective_team_price(p['price'],p['team_price']) if team else p['price'])+sum(opts[x]['price'] for x in chosen)
             if p['stock'] is not None:
                 if p['stock']<qty:raise ValueError('Estoque insuficiente: '+p['name'])
                 c.execute('UPDATE products SET stock=stock-? WHERE id=?',(qty,pid))
@@ -304,9 +439,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def insert_items(c,oid,selected,team):
         shop=shop_category(c)
         for p,q,price,custom in selected:
-            team_price = p['team_price'] + price - p['price']
-            if team and not 0 < team_price <= price:
-                raise ValueError('Confira o preço de equipe com o balcão.')
+            # Add-ons keep their registered price, regardless of team discount.
+            team_price = effective_team_price(p['price'],p['team_price']) + price - p['price']
             c.execute('INSERT INTO order_items(order_id,product_name,qty,unit_price,product_id,unit_cost,commission,customization,stock_used,prep_minutes,equipment,list_unit,team_unit,retail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(oid,p['name']+(' — '+p['flavor'] if p['flavor'] else ''),q,team_price if team else price,p['id'],p['cost'],0,custom,int(p['stock'] is not None),p['prep_minutes'],p['equipment'],price,team_price,p['category']==shop))
 
     @app.get('/api/admin/additions')
@@ -320,6 +454,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             for product in products:
                 product['retail']=product['category']==shop
                 product['options']=json.loads(product['options'])
+                product['team_price']=effective_team_price(product['price'],product['team_price'])
             return jsonify(products=products,key=secrets.token_hex(20))
 
     @app.post('/api/admin/tabs/<int:tid>/add')
@@ -392,19 +527,17 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
                 if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
                     return error('Há um pagamento em andamento.',409)
-            items = rows(c, """SELECT i.id,qty,list_unit,team_unit FROM order_items i
+            items = rows(c, """SELECT i.id,qty,list_unit,team_unit,unit_price FROM order_items i
                 JOIN orders o ON o.id=i.order_id WHERE o.tab_id=? AND o.status<>'Cancelado'
                 ORDER BY i.id""",(tid,))
-            if not items or any(not i['list_unit'] or not i['team_unit'] or
-                                not 0 < i['team_unit'] <= i['list_unit'] for i in items):
-                return error('Há itens antigos ou sem preço de equipe válido. Confira o cadastro.',409)
-            if d.get('items') != [i['id'] for i in items]:
+            if not items or d.get('items') != [i['id'] for i in items]:
                 return error('A comanda mudou. Confira os itens.',409)
-            key = 'team_unit' if enabled else 'list_unit'
-            c.executemany('UPDATE order_items SET unit_price=? WHERE id=?',
-                          [(i[key],i['id']) for i in items])
+            prices = [recorded_prices(i) for i in items]
+            c.executemany('UPDATE order_items SET unit_price=?,list_unit=?,team_unit=? WHERE id=?',
+                          [(team_price if enabled else regular,regular,team_price,i['id'])
+                           for i,(regular,team_price) in zip(items,prices)])
             c.execute('UPDATE tabs SET team_mode=? WHERE id=?',(enabled,tid))
-            original = sum(i['qty']*i['list_unit'] for i in items)
+            original = sum(i['qty']*regular for i,(regular,_) in zip(items,prices))
             audit(c,'preço de equipe',dict(comanda=tid,ativo=enabled,original=original,
                                           desconto=original-tab_total(c,tid)))
         return jsonify(ok=True)
@@ -584,7 +717,11 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             n=str(o.get('name','')).strip()[:80]
             if not n or n in [x['name'] for x in clean]:return error('Nome de adicional vazio ou duplicado')
             clean.append(dict(name=n,price=integer(o.get('price')),group='leite' if o.get('group')=='leite' else 'extra'))
-        vals=(name,category,integer(d.get('price')),integer(d.get('team_price',d.get('price'))),integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),0)
+        regular=integer(d.get('price'))
+        special=d.get('team_price',regular)
+        if special is None or special=='':special=regular
+        special=effective_team_price(regular,integer(special))
+        vals=(name,category,regular,special,integer(d.get('cost')),None if d.get('stock') is None else integer(d['stock']),int(bool(d.get('available'))),str(d.get('description',''))[:1500],valid_image(d.get('image','')),str(d.get('ingredients',''))[:1000],str(d.get('volume',''))[:100],str(d.get('allergens',''))[:500],str(d.get('flavor',''))[:100],json.dumps(clean,ensure_ascii=False),0)
         vals+= (integer(d.get('prep_minutes',0),0,240),str(d.get('equipment','')).strip()[:60])
         cols='name,category,price,team_price,cost,stock,available,description,image,ingredients,volume,allergens,flavor,options,commission,prep_minutes,equipment'
         with db() as c:
