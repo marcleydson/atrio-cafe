@@ -20,6 +20,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return target
     with db() as c:
         version = c.execute('PRAGMA user_version').fetchone()[0]
+        needs_snapshot = version >= 3 and 'team_mode' not in {
+            row['name'] for row in c.execute('PRAGMA table_info(tabs)')}
+    if needs_snapshot:
+        snapshot = backup('antes-atrio-30-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+        with sqlite3.connect(snapshot) as check:
+            if check.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
+                raise RuntimeError('Falha na verificação do backup anterior ao Átrio 3.0')
+        app.logger.warning('Átrio 3.0: backup pré-migração verificado')
     if version < 2:
         backup('antes-v2-'+datetime.now().strftime('%Y%m%d-%H%M%S'))
     if version == 2 and not (backups / 'pre-v23.db').exists():

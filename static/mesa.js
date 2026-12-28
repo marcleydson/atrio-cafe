@@ -223,7 +223,7 @@ function installFieldVisibility(){
     body.style.setProperty('--keyboard-space',covered+'px');
     const rect=field.getBoundingClientRect();
     const middle=rect.top+rect.height/2;
-    const margin=Math.min(72,Math.max(0,(height-rect.height)/3));
+    const margin=Math.min(28,Math.max(0,(height-rect.height)/3));
     if(rect.top<top+margin||rect.bottom>top+height-margin){
       window.scrollBy(0,Math.round(middle-top-height/2));
     }
@@ -232,9 +232,8 @@ function installFieldVisibility(){
     cancelAnimationFrame(frame);
     clearTimeout(timer);
     if(!body.classList.contains('editing'))return;
-    frame=requestAnimationFrame(adjust);
-    // Some iOS web views finish panning after the last viewport resize.
-    timer=setTimeout(adjust,350);
+    // Let native keyboard panning settle before correcting any overlap.
+    timer=setTimeout(()=>{frame=requestAnimationFrame(adjust)},180);
   }
   document.addEventListener('focusin',e=>{
     if(!e.target.matches('main input,main textarea'))return;
