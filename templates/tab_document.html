@@ -3,7 +3,16 @@
 {% set heading = 'Recibo de pagamento' if receipt else 'Comprovante de consumação' %}
 {% block title %}{{ heading }}{% endblock %}
 {% block css %}
-.document{max-width:72mm;font-size:12px;overflow-wrap:anywhere}
+.document{width:100%;max-width:72mm;font-family:Arial,Helvetica,sans-serif;font-size:12px;overflow-wrap:anywhere;color:#000}
+.receipt-logo{display:block;width:31mm;height:auto;margin:0 auto 2mm}
+.thermal-document{display:none;width:72mm;max-width:100%;margin:0 auto}
+.thermal-document img{display:block;width:72mm;max-width:100%;height:auto;break-inside:avoid;page-break-inside:avoid}
+@media print{
+  body:has(.thermal-document):not([data-print-mode="text"]) .document{display:none!important}
+  body:has(.thermal-document):not([data-print-mode="text"]) .thermal-document{display:block!important}
+  body[data-print-mode="text"] .thermal-document{display:none!important}
+  .document{margin:0 auto}
+}
 .document h1{font-size:17px}
 .document h2{font-size:14px}
 .signature{margin-top:2.3rem;padding-top:.25rem;border-top:1px solid}
@@ -18,13 +27,19 @@
     <button>Atualizar recibo</button>
   </form>
   {% endif %}
-  <button type="button" onclick="window.print()">Imprimir / salvar PDF</button>
+  {% if thermal_pages %}
+  <button type="button" data-print="thermal">Imprimir térmica (80 mm)</button>
+  {% else %}
+  <p role="status">Impressão gráfica indisponível. Use a versão de texto.</p>
+  {% endif %}
+  <button type="button" data-print="text">Imprimir texto / salvar PDF</button>
+  <p>Na térmica, selecione a bobina de 80 mm e desative cabeçalhos e rodapés do navegador.</p>
 </div>
 <article class="document">
-  <strong>Átrio Café</strong>
+  <img class="receipt-logo" src="{{ url_for('static', filename='logo-termica.png') }}" alt="Átrio Café" width="252">
   {% if details.issuer_id %}<p>CNPJ: {{ details.issuer_id }}</p>{% endif %}
   <h1>{{ heading }}</h1>
-  <p>Comanda nº {{ tab.id }} · {% if tab.table_no < 0 %}Estúdio · {{ tab.studio_location }}{% else %}Mesa {{ tab.table_no }}{% endif %}</p>
+  <p>Comanda nº {{ tab.id }} - {% if tab.table_no < 0 %}Estúdio - {{ tab.studio_location }}{% else %}Mesa {{ tab.table_no }}{% endif %}</p>
   <p>{{ (document_date if receipt else tab.opened_at) | data_br }}</p>
   {% if customer %}<p>Cliente: {{ customer }}</p>{% endif %}
   {% if receipt %}
@@ -36,7 +51,7 @@
     <thead><tr><th scope="col">Item</th><th scope="col">Valor</th></tr></thead>
     <tbody>
     {% for item in items %}
-      <tr><td>{{ item.qty }} × {{ item.product_name }}{% if item.customization %}<br>{{ item.customization }}{% endif %}</td>
+      <tr><td>{{ item.qty }} x {{ item.product_name }}{% if item.customization %}<br>{{ item.customization }}{% endif %}</td>
       <td>{{ (item.qty * item.unit_price) | brl }}</td></tr>
     {% endfor %}
     </tbody>
@@ -46,8 +61,14 @@
     {% for payment in payments %}<p>{{ payment.method }}: {{ payment.amount | brl }}</p>{% endfor %}
     <p class="signature">Assinatura do responsável</p>
   {% else %}
-    <p>Pago: {{ received | brl }} · Saldo: {{ (total-received) | brl }}</p>
+    <p>Pago: {{ received | brl }} - Saldo: {{ (total-received) | brl }}</p>
   {% endif %}
   <p>Documento não fiscal</p>
 </article>
+{% if thermal_pages %}
+<div class="thermal-document" aria-hidden="true">
+  {% for image in thermal_pages %}<img src="{{ image }}" alt="" decoding="sync">{% endfor %}
+</div>
+{% endif %}
+<script src="{{ url_for('static', filename='print_receipt.js') }}?v=1" defer></script>
 {% endblock %}

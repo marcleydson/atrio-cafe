@@ -5,6 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import abort, make_response, render_template, request, send_file
+from thermal_receipt import render as render_thermal_receipt
 
 
 def money(cents):
@@ -95,9 +96,16 @@ def register_documents(app, db, protected, catalog):
                        ('payer', items[0]['customer'] if items else ''),
                        ('payer_id', ''), ('issuer_id', ''),
                    )}
+        try:
+            thermal_pages=render_thermal_receipt(kind,tab,items,payments,total,received,details,customer,document_date,money,timestamp)
+        except Exception:
+            # Never include a receipt or customer data in logs.
+            app.logger.warning('Impressão térmica indisponível; comprovante textual preservado.')
+            thermal_pages=[]
         response = make_response(render_template('tab_document.html', kind=kind, tab=tab,
                                  items=items, payments=payments, total=total,
-                                 received=received, details=details, customer=customer, document_date=document_date))
+                                 received=received, details=details, customer=customer, document_date=document_date,
+                                 thermal_pages=thermal_pages))
         response.headers['Cache-Control'] = 'no-store'
         return response
 
