@@ -17,3 +17,10 @@
 !intelligence/test_worker.py
 !intelligence/homologacao.py
 !intelligence/verificar_google_sheets.py
+
+!requirements-backup.txt
+!backup_offsite.py
+!backup_worker.py
+
+!catalog_media.py
+!review_catalog.py

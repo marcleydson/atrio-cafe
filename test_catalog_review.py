@@ -7,7 +7,7 @@ from PIL import Image
 temp=tempfile.TemporaryDirectory()
 os.environ.update(DATABASE_PATH=str(Path(temp.name)/'review.db'),ADMIN_PASSWORD='SyntheticOnly123',ATRIO_TEST='1',ATRIO_ONLINE='1',SECRET_KEY='x'*64)
 from app import app, db
-from review_catalog import corrected
+from review_catalog import corrected, apply_once
 from catalog_media import version
 
 def img(color):
@@ -83,4 +83,15 @@ class Review(unittest.TestCase):
         self.assertEqual(self.visitor.post('/api/alerts',json={'table':3,'table_code':code,'name':'Fictício','kind':'Conta'},environ_overrides={'REMOTE_ADDR':'192.0.2.20'}).status_code,429)
     def test_orthography(self):
         self.assertEqual(corrected('Café 100% Árabe, torra media. Maracuja Rosè'),'Café 100% arábica, torra média. Maracujá Rosé')
+        with db() as c:
+            c.execute("DELETE FROM settings WHERE key='catalog_ortografia_20261228'")
+            c.execute("UPDATE products SET name='Maracuja',description='torra media' WHERE id=3")
+            before=c.execute('SELECT price,stock,allergens FROM products WHERE id=3').fetchone()
+            history=list(c.execute('SELECT * FROM order_items'))
+            self.assertEqual(apply_once(c,'2026-12-28T23:00:00-03:00'),1)
+            self.assertEqual(tuple(c.execute('SELECT name,description FROM products WHERE id=3').fetchone()),('Maracujá','torra média'))
+            self.assertEqual(tuple(c.execute('SELECT price,stock,allergens FROM products WHERE id=3').fetchone()),tuple(before))
+            self.assertEqual(list(c.execute('SELECT * FROM order_items')),history)
+            self.assertEqual(apply_once(c,'2026-12-29T00:00:00-03:00'),0)
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action='revisão ortográfica'").fetchone()[0],1)
 if __name__=='__main__':unittest.main()

@@ -1,4 +1,4 @@
-"""Dry-run only unless --apply is given by the operator after backup validation.
+"""Reviewed literal correction; CLI dry-run unless --apply is given.
 Corrects literal reviewed spellings in current products, never historical orders.
 """
 import argparse
@@ -23,6 +23,20 @@ def changes(db):
         before={'name':name,'description':description}
         after={k:corrected(v or '') for k,v in before.items()}
         if before!=after:yield pid,before,after
+def apply_once(db, timestamp):
+    # One-time audited correction of current catalog only. No historical row,
+    # quantity, recipe, price, allergen, image, or payment is rewritten.
+    marker='catalog_ortografia_20261228'
+    if db.execute('SELECT 1 FROM settings WHERE key=?',(marker,)).fetchone():
+        return 0
+    rows=list(changes(db))
+    for pid,before,after in rows:
+        db.execute('UPDATE products SET name=?,description=? WHERE id=?',(after['name'],after['description'],pid))
+        db.execute('INSERT INTO audit(actor,action,details,created_at) VALUES(?,?,?,?)',
+                   ('Administração','revisão ortográfica',json.dumps({'id':pid,'before':before,'after':after},ensure_ascii=False),timestamp))
+    db.execute('INSERT INTO settings(key,value) VALUES(?,?)',(marker,timestamp))
+    return len(rows)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('db',type=Path)
