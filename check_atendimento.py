@@ -133,17 +133,21 @@ def check(folder):
     photo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
     assert save_product(7,photos=[photo]*6).status_code==200
     links=piece()['gallery']
-    assert len(links)==5 and ana.get(links[0]).mimetype=='image/png'
+    assert len(links)==5 and ana.get(links[0]).mimetype=='image/webp'
+    admin_links=next(p for p in admin.get('/api/admin/state').json['products'] if p['id']==7)['gallery']
+    assert admin.get(admin_links[0]).mimetype=='image/png'
     assert save_product(7,photos=[photo]*7,name='Invalid').status_code==400
-    assert save_product(2,photos=[links[0]]).status_code==400
+    assert save_product(2,photos=[admin_links[0]]).status_code==400
     assert piece()['name']=='Quadro' and piece()['gallery']==links
-    assert save_product(7,photos=[links[1],photo]).status_code==200
+    assert save_product(7,photos=[admin_links[1],photo]).status_code==200
     link=piece()['gallery'][0]
-    assert piece()['image']==photo and ana.get(links[0]).status_code==404
+    assert piece()['image'].startswith('/api/catalog/cover/') and ana.get(links[0]).status_code==404
+    new_admin_link=next(p for p in admin.get('/api/admin/state').json['products'] if p['id']==7)['gallery'][0]
     art=[dict(id=7,qty=1)]
     a=order(ana,4,items=art)
     assert a.status_code==201 and not piece()
-    assert ana.get(link).status_code==404 and admin.get(link).status_code==200
+    assert ana.get(link).status_code==404 and admin.get(new_admin_link).status_code==200
+    assert admin.get(link).status_code==404
     assert tracked(ana,a)['items'][0]['retail']==1
     assert order(bia,4,items=art).status_code==400
     def update(r,**data):

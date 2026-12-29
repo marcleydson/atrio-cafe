@@ -4,12 +4,14 @@ const money=n=>(n/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'})
 const safe=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const table=window.ATRIO_TABLE, table_code=window.ATRIO_TABLE_CODE;
 const storage='atrio-tracking-'+table;
+const cartStorage='atrio-cart-v1-'+table;
+let restored=false, requestKey=null;
 const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 let products=[],cart=[],orders=[],tokens=[],category='',page='home',current,quantity,busy=false;
 const records=new Map(),pending=new Set();
 async function api(path,data){
   if(window.demoApi)return window.demoApi(path,data);
-  const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(15000),
+  const r=await fetch(path,{cache:path==='/api/products'?'no-cache':'no-store',signal:AbortSignal.timeout(15000),
     ...(data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{})});
   if(!r.ok){
     const body=await r.json().catch(()=>({}));
@@ -92,6 +94,7 @@ function filter(){
 }
 async function load(){
   products=await api('/api/products');
+  await restoreBasket();
   const shop=products.find(p=>p.retail);
   $('studioShop').hidden=!shop;
   if(shop){
@@ -120,7 +123,7 @@ function openProduct(p,previous){
   const same=matches.map(o=>o.name).join(', ')===chosen;
   $('expand').hidden=!p.image;
   const photo=p.image
-    ?`<button type="button" id="productPhoto" aria-label="Ampliar foto de ${safe(title(p))}" aria-haspopup="dialog"><img src="${safe(p.image)}" alt="${safe(title(p))}"></button>`
+    ?`<button type="button" id="productPhoto" aria-label="Ampliar foto de ${safe(title(p))}" aria-haspopup="dialog"><img src="${safe(p.image_full||p.image)}" alt="${safe(title(p))}"></button>`
     :`<div class="art">${artwork(p)}</div>`;
   $('detail').innerHTML=`${photo}<div id="strip" style="display:flex;gap:4px;justify-content:center;margin-top:6px"></div><h2 id="productName">${safe(title(p))}</h2>
     ${p.retail?'<small>Peça do estúdio · Retirada no balcão</small>':''}
@@ -134,7 +137,51 @@ function openProduct(p,previous){
   if(p.image)initGallery(p);
   preview();$('product').showModal();$('product').scrollTop=0;
 }
+function persistBasket(){
+  if(!restored)return;
+  try{
+    if(cart.length||requestKey)sessionStorage.setItem(cartStorage,JSON.stringify({at:Date.now(),items:cart,key:requestKey}));
+    else sessionStorage.removeItem(cartStorage);
+  }catch{}
+}
+async function restoreBasket(){
+  if(restored)return;
+  restored=true;
+  try{
+    const data=JSON.parse(sessionStorage.getItem(cartStorage)||'null');
+    if(!data||!Array.isArray(data.items)||Date.now()-data.at>7200000){sessionStorage.removeItem(cartStorage);return;}
+    let changed=false;
+    cart=data.items.flatMap(i=>{
+      const p=product(i.id);
+      if(!p||!Number.isInteger(i.qty)||i.qty<1||i.qty>20||!Array.isArray(i.options)){changed=true;return []}
+      const options=i.options.filter(n=>p.options.some(o=>o.name===n));
+      if(options.length!==i.options.length){changed=true;return []}
+      const price=p.price+p.options.filter(o=>options.includes(o.name)).reduce((s,o)=>s+o.price,0);
+      if(price!==i.price)changed=true;
+      return [{id:p.id,qty:i.qty,name:title(p),price,options}];
+    });
+    requestKey=typeof data.key==='string'&&/^[a-f0-9]{32}$/.test(data.key)?data.key:null;
+    if(changed){
+      // Don't automatically replace an uncertain order's retry key.
+      $('cartNotice').textContent=requestKey?'Confira o pedido anterior no balcão antes de reenviar. Produtos ou preços mudaram.':'Seu carrinho foi atualizado. Confira preços e disponibilidade.';
+    }
+    if(requestKey&&table){
+      try{
+        const order=await api('/api/orders/recover',{table,table_code,request_key:requestKey});
+        if(!tokens.includes(order.tracking))tokens.push(order.tracking);save();
+        records.set(order.tracking,{id:order.order_id,status:'Novo'});
+        cart=[];requestKey=null;
+        $('cartNotice').textContent='O pedido anterior já foi recebido. Consulte Meus pedidos.';
+        navigate('orders');track();
+      }catch(e){
+        if(e.status!==404)$('cartNotice').textContent='Confirme o pedido anterior no balcão antes de reenviar.';
+      }
+    }
+    basket();
+  }catch{try{sessionStorage.removeItem(cartStorage)}catch{}}
+}
 function basket(){
+  persistBasket();
   suggest();
   const count=cart.reduce((n,i)=>n+i.qty,0);
   $('badge').hidden=!count;$('badge').textContent=count;
@@ -191,12 +238,15 @@ $('send').onclick=async()=>{
   try{
     const data=destination();
     const items=cart.map(({id,qty,options})=>({id,qty,options}));
-    const order=await api('/api/orders',{...data,items,note:$('note').value});
-    tokens.push(order.tracking);save();
+    if(!requestKey){requestKey=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');persistBasket()}
+    const order=await api('/api/orders',{...data,items,note:$('note').value,request_key:requestKey});
+    if(!tokens.includes(order.tracking))tokens.push(order.tracking);save();
+    requestKey=null;
+    $('cartNotice').textContent='';
     records.set(order.tracking,{id:order.order_id,status:'Novo'});
     cart=[];$('note').value='';basket();showOrders();navigate('orders');track();
     load().catch(loadError);
-  }catch(e){$('message').textContent=e.status||!e.name||e.name==='Error'?e.message:'Falha de conexão. Confirme com o balcão antes de reenviar.'}
+  }catch(e){if(e.status && e.status<500 && e.status!==409){requestKey=null;persistBasket()} $('message').textContent=e.status||!e.name||e.name==='Error'?e.message:'Falha de conexão. Confirme com o balcão antes de reenviar.'}
   finally{busy=false;$('send').disabled=false}
 };
 $('custom').onsubmit=e=>{
@@ -240,7 +290,7 @@ function swipePhoto(el){
   };
 }
 function initGallery(p){
-  photos=[p.image,...(p.gallery||[])];
+  photos=[p.image_full||p.image,...(p.gallery||[])];
   photoIndex=0;
   $('productPhoto').onclick=expandPhoto;
   $('photoNav').style.display=photos.length>1?'flex':'none';
@@ -251,7 +301,7 @@ function initGallery(p){
     btn.type='button';
     btn.setAttribute('aria-label','Ver foto '+(i+1));
     btn.style.cssText='flex:1;min-width:0;max-width:62px;padding:2px;border:2px solid transparent;border-radius:10px;background:none';
-    btn.innerHTML=`<img src="${safe(src)}" alt="" style="display:block;width:100%;height:44px;object-fit:cover;border-radius:6px">`;
+    btn.innerHTML=`<img src="${safe(i===0?p.image:(p.gallery_thumbs?.[i-1]||src))}" loading="lazy" alt="" style="display:block;width:100%;height:44px;object-fit:cover;border-radius:6px">`;
     btn.onclick=()=>showPhoto(i);
     $('strip').append(btn);
   });

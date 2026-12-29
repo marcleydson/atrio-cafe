@@ -27,7 +27,7 @@
     <h2>{{ category }}</h2>
     {% for product in products if product.category == category %}
     <article class="card public-product">
-      {% if product.image.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')) %}
+      {% if product.image %}
       <img src="{{ product.image }}" alt="{{ product.name }}" loading="lazy">
       {% endif %}
       <div>
@@ -45,6 +45,7 @@
   </section>
   {% else %}<p>Cardápio indisponível no momento.</p>{% endfor %}
   <footer class="imperio-footer">
+     <p>Bebidas alcoólicas: venda e entrega somente a pessoas com 18 anos ou mais.</p>
     <p>Tatuagem e piercing · <a href="https://www.instagram.com/imperio_arts/" target="_blank" rel="noopener">Orçamentos no Instagram @imperio_arts</a></p>
   </footer>
 </main>

@@ -6,7 +6,7 @@ COPY intelligence/requirements-intelligence.txt ./requirements-intelligence.txt
 RUN pip install --no-cache-dir -r requirements.txt
 RUN python -m venv /opt/atrio-intelligence \
     && /opt/atrio-intelligence/bin/pip install --no-cache-dir -r requirements-intelligence.txt
-COPY app.py atrio2.py balcao.py ./
+COPY app.py atrio2.py balcao.py catalog_media.py review_catalog.py ./
 COPY intelligence/atrio_intelligence.py intelligence/worker.py ./intelligence/
 COPY static ./static
 COPY templates ./templates
