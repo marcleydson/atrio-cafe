@@ -21,3 +21,6 @@
 !requirements-backup.txt
 !backup_offsite.py
 !backup_worker.py
+
+!catalog_media.py
+!review_catalog.py

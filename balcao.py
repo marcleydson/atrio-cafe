@@ -28,7 +28,7 @@ def register_documents(app, db, protected, catalog):
         output = BytesIO()
         assets = Path(app.static_folder)
         with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
-            archive.writestr('index.html', public_menu())
+            archive.writestr('index.html', render_template('public_menu.html', products=catalog(embedded=True)))
             for filename in ('logo.jpg', 'style.css'):
                 archive.write(assets / filename, 'static/' + filename)
         output.seek(0)

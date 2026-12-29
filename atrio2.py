@@ -9,6 +9,8 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import request, jsonify, session, render_template, abort, make_response
+from catalog_media import cover_urls, version as photo_version, webp
+from review_catalog import apply_once as reviewed_spellings
 
 # Keep automatic copies bounded in count and by the free space on their disk.
 # Manual and pre-migration snapshots are deliberately outside this policy.
@@ -203,7 +205,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         fields['order_items'].update(prep_minutes='INTEGER NOT NULL DEFAULT 0',
                                      equipment="TEXT NOT NULL DEFAULT ''",
                                      prep_status='TEXT', prep_started='TEXT')
-        fields['orders'].update(panel_parent='INTEGER', panel_key='TEXT')
+        fields['orders'].update(panel_parent='INTEGER', panel_key='TEXT', request_key='TEXT', request_hash='TEXT')
         fields['tabs'] = {'studio_location': 'TEXT', 'team_mode': 'INTEGER NOT NULL DEFAULT 0'}
         fields['products'].update(featured='INTEGER NOT NULL DEFAULT 0',
                                   house='INTEGER NOT NULL DEFAULT 0',
@@ -217,6 +219,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                     c.execute(f'ALTER TABLE {table} ADD COLUMN {col} {typ}')
                     if col=='team_price': c.execute('UPDATE products SET team_price=price')
         c.execute('CREATE UNIQUE INDEX IF NOT EXISTS panel_once ON orders(panel_key) WHERE panel_key IS NOT NULL')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS customer_order_once ON orders(request_key) WHERE request_key IS NOT NULL')
         c.execute('CREATE INDEX IF NOT EXISTS panel_links ON orders(panel_parent) WHERE panel_parent IS NOT NULL')
         for sql in [
             'CREATE TABLE IF NOT EXISTS categories(name TEXT PRIMARY KEY, position INTEGER NOT NULL DEFAULT 0)',
@@ -247,6 +250,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             c.execute('ALTER TABLE payments ADD COLUMN customer TEXT')
         if version < 3:
             c.execute('PRAGMA user_version=3')
+        corrected_count=reviewed_spellings(c,now())
+        if corrected_count:app.logger.info('Revisão ortográfica do cardápio: %d produtos corrigidos.',corrected_count)
     def automatic():
         validated = {}
         first_pass = True
@@ -302,11 +307,25 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     if online:
         replace('table_page', online_table_page)
 
-        @app.after_request
-        def avoid_caching_private_data(response):
-            if request.path not in ('/', '/cardapio', '/api/products') and not request.path.startswith('/static/'):
-                response.headers['Cache-Control'] = 'no-store'
+    @app.after_request
+    def security_and_cache(response):
+        response.headers['X-Content-Type-Options']='nosniff'
+        response.headers['X-Frame-Options']='DENY'
+        response.headers.setdefault('Referrer-Policy','no-referrer')
+        if online:
+            # Short initial HSTS rollout; no includeSubDomains or preload.
+            response.headers['Strict-Transport-Security']='max-age=86400'
+        # Observe CSP violations before enforcement: current inline UI needs review.
+        response.headers['Content-Security-Policy']="frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+        response.headers['Content-Security-Policy-Report-Only']=(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; "
+            "object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+        if request.path.startswith('/api/catalog/') and response.status_code in (200,304) and response.headers.get('Cache-Control','').startswith('public,'):
             return response
+        if request.path not in ('/', '/cardapio', '/api/products') and not request.path.startswith('/static/'):
+            response.headers['Cache-Control']='no-store'
+        return response
 
     @app.before_request
     def protect_writes():
@@ -319,13 +338,18 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     def conflict(e): return error('Operação conflitante ou duplicada',409)
     attempts={}
     public_events={}
-    def allow_event(kind):
-        key=(kind,request.remote_addr)
+    event_lock=threading.Lock()
+    def allow_event(kind, table):
         t=time.monotonic()
-        a=[x for x in public_events.get(key,[]) if t-x<60]
-        if len(a)>=20:return False
-        a.append(t);public_events[key]=a
-        return True
+        keys=((kind,'ip',request.remote_addr),(kind,'table',table))
+        with event_lock:
+            for key in list(public_events):
+                public_events[key]=[x for x in public_events[key] if t-x<60]
+                if not public_events[key]:del public_events[key]
+            if any(len(public_events.get(key,[]))>=limit for key,limit in zip(keys,(20,20 if kind=='order' else 12))):
+                return False
+            for key in keys:public_events.setdefault(key,[]).append(t)
+            return True
     def allow_login(key):
         t=time.monotonic()
         a=[x for x in attempts.get(key,[]) if t-x<300]
@@ -362,6 +386,31 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         prefix,data=row[0].split(',',1)
         return base64.b64decode(data),200,{'Content-Type':prefix[5:-7],'X-Content-Type-Options':'nosniff'}
 
+    def public_media(value,size):
+        try:
+            data=webp(value,size)
+        except ValueError:
+            abort(404)
+        response=make_response(data)
+        response.mimetype='image/webp'
+        response.headers['Cache-Control']='public, max-age=31536000, immutable'
+        response.set_etag(hashlib.sha256(data).hexdigest())
+        return response.make_conditional(request)
+
+    @app.get('/api/catalog/cover/<int:pid>/<revision>/<size>')
+    def public_cover(pid,revision,size):
+        with db() as c:
+            row=c.execute("SELECT image FROM products WHERE id=? AND available=1 AND (stock IS NULL OR stock>0)",(pid,)).fetchone()
+        if not row or not row[0] or photo_version(row[0])!=revision:abort(404)
+        return public_media(row[0],size)
+
+    @app.get('/api/catalog/gallery/<token>/<size>')
+    def public_gallery(token,size):
+        with db() as c:
+            row=c.execute("SELECT g.image FROM product_photos g JOIN products p ON p.id=g.product_id WHERE g.token=? AND p.available=1 AND (p.stock IS NULL OR p.stock>0)",(token,)).fetchone()
+        if not row:abort(404)
+        return public_media(row[0],size)
+
     def save_photos(c,pid,photos):
         if not isinstance(photos,list) or len(photos)>6:
             raise ValueError('Escolha até 6 fotos.')
@@ -385,7 +434,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         c.executemany('INSERT INTO product_photos VALUES(?,?,?,?)',
             [(secrets.token_hex(16),pid,i,img) for i,img in enumerate(images[1:])])
 
-    def catalog(team=False):
+    def catalog(team=False, embedded=False):
         with db() as c:
             shop=shop_category(c)
             result=rows(c,'''SELECT p.id,p.featured,p.house,p.pairing,p.category,p.name,p.description,p.image,p.ingredients,p.volume,p.allergens,p.flavor,p.options,p.available,
@@ -395,8 +444,18 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         for p in result:
             p['options']=json.loads(p['options'])
             p['retail']=p['category']==shop
+            if not embedded:
+                cover_urls(p)
+                p['gallery_thumbs']=[url.replace('/api/photos/','/api/catalog/gallery/')+'/thumb' for url in p.get('gallery',[])]
+                p['gallery']=[url.replace('/api/photos/','/api/catalog/gallery/')+'/full' for url in p.get('gallery',[])]
         return result
-    def menu(team=False):return jsonify(catalog(team))
+    def menu(team=False):
+        response=jsonify(catalog(team))
+        if not team:
+            response.headers['Cache-Control']='public, no-cache'
+            response.add_etag()
+            response.make_conditional(request)
+        return response
     replace('products',lambda:menu())
     def selection(c,items,team=False):
         if not isinstance(items,list) or not 1<=len(items)<=25:raise ValueError('Escolha produtos')
@@ -520,21 +579,41 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return jsonify(ok=True,order_id=oid),201
 
     def place():
-        if not allow_event('order'):return error('Aguarde antes de enviar outro pedido',429)
         d=payload(); table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60]
         if online and not valid_table_code(table, d.get('table_code')):
             return error('Escaneie o QR Code da mesa para fazer o pedido.', 403)
         if not name:return error('Informe seu nome')
+        key=d.get('request_key')
+        if key is not None and (not isinstance(key,str) or not re.fullmatch(r'[a-f0-9]{32}',key)):
+            return error('Identificador do pedido inválido')
+        fingerprint=hashlib.sha256(json.dumps({k:v for k,v in d.items() if k!='request_key'},sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest() if key else None
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
+            if key:
+                previous=c.execute('SELECT id,tracking,request_hash FROM orders WHERE request_key=?',(key,)).fetchone()
+                if previous:
+                    if not secrets.compare_digest(previous['request_hash'] or '',fingerprint):
+                        return error('O pedido anterior precisa ser conferido no balcão antes de alterar os itens.',409)
+                    return jsonify(ok=True,order_id=previous['id'],tracking=previous['tracking'],duplicate=True),200
+            if not allow_event('order',table):return error('Aguarde antes de enviar outro pedido',429)
             selected=selection(c,d.get('items'))
             tid, team = open_tab(c, table, name, d)
             token=secrets.token_urlsafe(24)
-            oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking) VALUES(?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token)).lastrowid
+            oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking,request_key,request_hash) VALUES(?,?,?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token,key,fingerprint)).lastrowid
             insert_items(c,oid,selected,team)
             audit(c,'pedido',{'id':oid,'mesa':table})
         return jsonify(ok=True,order_id=oid,tracking=token),201
     replace('create_order',place)
+
+    @app.post('/api/orders/recover')
+    def recover_order():
+        d=payload();table=integer(d.get('table'),1,STUDIO);key=d.get('request_key')
+        if online and not valid_table_code(table,d.get('table_code')):return error('Escaneie o QR Code da mesa.',403)
+        if not isinstance(key,str) or not re.fullmatch(r'[a-f0-9]{32}',key):return error('Identificador inválido')
+        with db() as c:
+            row=c.execute("SELECT o.id,o.tracking,CASE WHEN t.studio_location IS NOT NULL THEN 8 ELSE t.table_no END AS place FROM orders o JOIN tabs t ON t.id=o.tab_id WHERE o.request_key=?", (key,)).fetchone()
+        if not row or row['place']!=table:return error('Pedido não localizado',404)
+        return jsonify(ok=True,order_id=row['id'],tracking=row['tracking'])
     def tab_total(c,tid):
         return c.execute("SELECT COALESCE(SUM(qty*unit_price),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
     def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=?',(tid,)).fetchone()[0]
@@ -803,11 +882,11 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return jsonify(ok=True)
     @app.post('/api/alerts')
     def alert():
-        if not allow_event('alert'):return error('Aguarde antes de enviar outra solicitação',429)
         d=payload();table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60];kind=d.get('kind')
         if online and not valid_table_code(table, d.get('table_code')):
             return error('Escaneie o QR Code da mesa para chamar o balcão.', 403)
         if not name or kind not in ('Atendente','Conta','Tatuagem','Piercing'):return error('Informe nome e solicitação')
+        if not allow_event('alert',table):return error('Aguarde antes de enviar outra solicitação',429)
         with db() as c:
             if table == STUDIO:
                 name = location(d) + ' · ' + name
