@@ -24,3 +24,5 @@
 
 !catalog_media.py
 !review_catalog.py
+
+!thermal_receipt.py
