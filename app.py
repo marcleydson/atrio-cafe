@@ -185,5 +185,11 @@ if __name__=='__main__':
    start()
   except Exception:
    print('Átrio Intelligence: inicialização indisponível; caixa preservado')
+ if os.environ.get('ATRIO_OFFSITE_ENABLED')=='1':
+  try:
+   from backup_worker import start
+   start()
+  except Exception:
+   print('Átrio Backup: inicialização indisponível; caixa preservado')
  from waitress import serve
  serve(app,host='0.0.0.0',port=int(os.environ.get('PORT',5000)))

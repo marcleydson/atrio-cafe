@@ -6,7 +6,7 @@ import hmac
 import re, shutil
 from contextlib import closing
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from flask import request, jsonify, session, render_template, abort, make_response
 
@@ -16,6 +16,24 @@ _AUTO_NAME = re.compile(r'auto-[0-9]{8}-[0-9]{2}[.]db')
 _AUTO_LIMIT = 24
 _AUTO_MIN_VALID = 2
 _MIB = 1024 * 1024
+
+
+def offsite_local_limit(backups, *, now=None):
+    # Until an actual encrypted Drive file has been downloaded and restored,
+    # retain the existing policy; a stale/failing copy returns to the safe cap.
+    if os.environ.get('ATRIO_OFFSITE_ENABLED') != '1':
+        return _AUTO_LIMIT
+    try:
+        state=json.loads((Path(backups)/'offsite-status.json').read_text())
+        if state.get('schema')!='atrio-backup-v1' or state.get('environment')!='producao':
+            return _AUTO_LIMIT
+        at=datetime.fromisoformat(state['verified_at'])
+        age=(now or datetime.now(timezone.utc))-at
+        if timedelta(0)<=age<=timedelta(hours=36) and re.fullmatch(r'[a-f0-9]{64}',state.get('sha256','')) and state.get('file_id'):
+            return 2
+    except (OSError,ValueError,TypeError,KeyError):
+        pass
+    return _AUTO_LIMIT
 
 
 def _backup_valid(path):
@@ -90,7 +108,8 @@ def maintain_automatic_backup(db, database_path, backups, *, clock=None, validat
     estimate = max(database_path.stat().st_size + wal_size,
                    max((p.stat().st_size for p in valid), default=0))
     required = reserve + (estimate if needs_copy else 0)
-    limit = _AUTO_LIMIT - int(needs_copy)
+    max_copies = offsite_local_limit(backups)
+    limit = max_copies - int(needs_copy)
     while len(valid) > _AUTO_MIN_VALID and (
             len(valid) > limit or shutil.disk_usage(backups).free < required):
         oldest = valid.pop()
@@ -118,6 +137,13 @@ def maintain_automatic_backup(db, database_path, backups, *, clock=None, validat
                 return False
             _discard_auto(target)
         os.replace(partial, target)
+        # With a two-copy policy, temporarily preserve both prior good copies
+        # until the replacement is verified and published; then retain two.
+        if max_copies == 2:
+            survivors=sorted(valid+[target],reverse=True)
+            for old in survivors[max_copies:]:
+                _discard_auto(old)
+                cache.pop(old,None)
         return True
     finally:
         if partial.is_file() and not partial.is_symlink():
@@ -228,9 +254,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             try:
                 created = maintain_automatic_backup(db, DB, backups, validated=validated)
                 if created or first_pass:
-                    app.logger.warning('Backup automático verificado (%s); até 24 cópias; %d MiB livres',
+                    app.logger.warning('Backup automático verificado (%s); até %d cópias; %d MiB livres',
                                        'nova cópia' if created else 'cópia existente',
-                                       shutil.disk_usage(backups).free//_MIB)
+                                       offsite_local_limit(backups), shutil.disk_usage(backups).free//_MIB)
                     first_pass = False
             except Exception: app.logger.exception('Falha no backup')
             time.sleep(600)
