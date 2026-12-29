@@ -26,6 +26,11 @@ assert.equal(process.env.ATRIO_SYNTHETIC_ONLY,'1');
   assert.equal(await page.locator('article.document').isVisible(),true);
   assert.equal(await page.locator('.thermal-document').isVisible(),false);
   await page.pdf({path:'/tmp/atrio-thermal-text-test.pdf',width:'80mm',height:'180mm',printBackground:true,displayHeaderFooter:false});
+  await page.evaluate(()=>document.body.dataset.printMode='plain');
+  assert.equal(await page.locator('article.document').isVisible(),false);
+  assert.equal(await page.locator('.thermal-document').isVisible(),false);
+  assert.equal(await page.locator('.plain-document').isVisible(),true);
+  assert.match(await page.locator('.plain-document').innerText(),/Pao de queijo com cafe/);
   assert.deepEqual(err,[]);
   console.log('OK: actual browser print-media, monochrome logo, 576-dot raster, text fallback, admin login');
  }finally{await browser.close()}

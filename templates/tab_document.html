@@ -5,12 +5,15 @@
 {% block css %}
 .document{width:100%;max-width:72mm;font-family:Arial,Helvetica,sans-serif;font-size:12px;overflow-wrap:anywhere;color:#000}
 .receipt-logo{display:block;width:31mm;height:auto;margin:0 auto 2mm}
+.plain-document{display:none;white-space:pre-wrap;width:72mm;max-width:100%;font:12px "Courier New",monospace;color:#000;margin:0 auto}
 .thermal-document{display:none;width:72mm;max-width:100%;margin:0 auto}
 .thermal-document img{display:block;width:72mm;max-width:100%;height:auto;break-inside:avoid;page-break-inside:avoid}
 @media print{
-  body:has(.thermal-document):not([data-print-mode="text"]) .document{display:none!important}
-  body:has(.thermal-document):not([data-print-mode="text"]) .thermal-document{display:block!important}
-  body[data-print-mode="text"] .thermal-document{display:none!important}
+  body:has(.thermal-document):not([data-print-mode="text"]):not([data-print-mode="plain"]) .document{display:none!important}
+  body:has(.thermal-document):not([data-print-mode="text"]):not([data-print-mode="plain"]) .thermal-document{display:block!important}
+  body[data-print-mode="text"] .thermal-document,body[data-print-mode="plain"] .thermal-document{display:none!important}
+  body[data-print-mode="plain"] .document{display:none!important}
+  body[data-print-mode="plain"] .plain-document{display:block!important}
   .document{margin:0 auto}
 }
 .document h1{font-size:17px}
@@ -33,6 +36,7 @@
   <p role="status">Impressão gráfica indisponível. Use a versão de texto.</p>
   {% endif %}
   <button type="button" data-print="text">Imprimir texto / salvar PDF</button>
+  <button type="button" data-print="plain">Impressão compatível (sem acentos/sem logo)</button>
   <p>Na térmica, selecione a bobina de 80 mm e desative cabeçalhos e rodapés do navegador.</p>
 </div>
 <article class="document">
@@ -70,5 +74,6 @@
   {% for image in thermal_pages %}<img src="{{ image }}" alt="" decoding="sync">{% endfor %}
 </div>
 {% endif %}
+<pre class="plain-document" aria-hidden="true">{{ plain_receipt }}</pre>
 <script src="{{ url_for('static', filename='print_receipt.js') }}?v=1" defer></script>
 {% endblock %}

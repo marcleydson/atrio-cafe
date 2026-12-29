@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import abort, make_response, render_template, request, send_file
-from thermal_receipt import render as render_thermal_receipt
+from thermal_receipt import render as render_thermal_receipt, plain_text as plain_receipt_text
 
 
 def money(cents):
@@ -105,7 +105,7 @@ def register_documents(app, db, protected, catalog):
         response = make_response(render_template('tab_document.html', kind=kind, tab=tab,
                                  items=items, payments=payments, total=total,
                                  received=received, details=details, customer=customer, document_date=document_date,
-                                 thermal_pages=thermal_pages))
+                                 thermal_pages=thermal_pages, plain_receipt=plain_receipt_text(kind,tab,items,payments,total,received,details,customer,document_date,money,timestamp)))
         response.headers['Cache-Control'] = 'no-store'
         return response
 

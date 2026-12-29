@@ -30,6 +30,12 @@ class ReceiptTest(unittest.TestCase):
         self.assertEqual(raw.status_code,200)
         self.assertEqual(raw.headers['Cache-Control'],'no-store')
         html=raw.get_data(as_text=True)
+        plain=re.search(r'<pre class="plain-document" aria-hidden="true">(.*?)</pre>',html,re.S).group(1)
+        self.assertIn("Cafe com leite e pao de",plain)
+        self.assertIn("queijo",plain)
+        self.assertTrue(all(len(line)<=42 for line in plain.splitlines()))
+        self.assertTrue(plain.isascii())
+        self.assertIn("Comprovante de consumacao",html)
         for text in ('Átrio Café','Café com leite e pão de queijo','João Gonçalves','Açúcar','R$ 26,00','logo-termica.png','Documento não fiscal','Imprimir térmica'):
             self.assertIn(text,html)
         images=re.findall(r'src="(data:image/png;base64,[A-Za-z0-9+/=]+)"',html)

@@ -136,3 +136,48 @@ def render(kind, tab, items, payments, total, received, details, customer, docum
         mono.save(out,format='PNG',dpi=(203,203),optimize=True)
         result.append('data:image/png;base64,'+base64.b64encode(out.getvalue()).decode('ascii'))
     return result
+
+
+def plain_text(kind,tab,items,payments,total,received,details,customer,document_date,money,timestamp,columns=42):
+    """Optional ASCII text for a legacy printer set to text-only."""
+    import textwrap
+    import unicodedata
+    receipt=kind=='recibo'
+    def ascii_text(value):
+        return ''.join(ch for ch in unicodedata.normalize('NFKD',str(value or '')) if not unicodedata.combining(ch)).encode('ascii','replace').decode('ascii').replace('\r',' ').replace('\t',' ')
+    result=['ATRIO CAFE'.center(columns),'-'*columns]
+    def add(value):
+        result.extend(textwrap.wrap(ascii_text(value),width=columns,break_long_words=True,break_on_hyphens=False) or [''])
+    add('Recibo de pagamento' if receipt else 'Comprovante de consumacao')
+    place=('Estudio - '+str(tab['studio_location'] or '')) if tab['table_no']<0 else 'Mesa '+str(tab['table_no'])
+    add('Comanda n. '+str(tab['id'])+' - '+place)
+    add(timestamp(document_date if receipt else tab['opened_at']))
+    if customer:add('Cliente: '+customer)
+    if details.get('issuer_id'):add('CNPJ: '+details['issuer_id'])
+    if receipt:
+        add('Recebemos'+(' de '+details['payer'] if details.get('payer') else '')+' o valor de '+money(received)+' referente a consumacao abaixo.')
+        if details.get('payer_id'):add('CPF/CNPJ do pagador: '+details['payer_id'])
+    result.append('-'*columns)
+    result.append('ITEM'.ljust(columns-5)+'VALOR')
+    for item in items:
+        amount=money(item['qty']*item['unit_price'])
+        width=max(10,columns-len(amount)-1)
+        words=textwrap.wrap(ascii_text(f"{item['qty']} x {item['product_name']}"),width=width,break_long_words=True,break_on_hyphens=False) or ['']
+        if width+len(amount)+1<=columns:
+            result.append(words[0].ljust(columns-len(amount))+amount)
+            result.extend(words[1:])
+        else:
+            for line in words:add(line)
+            add(amount)
+        if item['customization']:add('    '+str(item['customization']))
+    result.append('-'*columns)
+    add('Total da consumacao: '+money(total))
+    if receipt:
+        for payment in payments:add(str(payment['method'])+': '+money(payment['amount']))
+        result.extend(['','_'*columns])
+        add('Assinatura do responsavel')
+    else:
+        add('Pago: '+money(received))
+        add('Saldo: '+money(total-received))
+    add('Documento nao fiscal')
+    return '\n'.join(result)
