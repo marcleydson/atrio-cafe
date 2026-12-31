@@ -183,6 +183,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             row['name'] for row in c.execute('PRAGMA table_info(tabs)')} or 'line_discount' not in {
             row['name'] for row in c.execute('PRAGMA table_info(order_items)')} or 'voided_at' not in {
             row['name'] for row in c.execute('PRAGMA table_info(payments)')})
+    if version >= 3:
+        with db() as c:
+            needs_snapshot = needs_snapshot or not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receipt_contacts'").fetchone()
     if needs_snapshot:
         snapshot = backup('antes-ajuste-comandas-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
         with sqlite3.connect(snapshot) as check:
@@ -256,6 +259,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 c.execute('ALTER TABLE payments ADD COLUMN '+name+' TEXT')
         if version < 3:
             c.execute('PRAGMA user_version=3')
+        from email_receipts import migrate as migrate_receipts
+        migrate_receipts(c)
         corrected_count=reviewed_spellings(c,now())
         if corrected_count:app.logger.info('Revisão ortográfica do cardápio: %d produtos corrigidos.',corrected_count)
     def automatic():
@@ -616,8 +621,10 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 if not tab:
                     return error('A comanda foi encerrada. Atualize o painel.',409)
                 actual_team=bool(tab['team_mode'])
-                if c.execute("SELECT 1 FROM orders WHERE tab_id=? AND customer=? COLLATE NOCASE AND status<>'Cancelado'",(tid,name)).fetchone():
-                    return error('Este cliente já está na comanda. Selecione o nome na lista.',409)
+                from email_receipts import check_manual_new_name
+                conflict=check_manual_new_name(c,tid,name,d.get('contact_id'))
+                if conflict:
+                    return error(conflict,409)
             else:
                 table=integer(d.get('table'),1,STUDIO)
                 if table!=STUDIO and c.execute('SELECT 1 FROM tabs WHERE table_no=? AND closed_at IS NULL',(table,)).fetchone():
@@ -635,6 +642,13 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if total!=expected_total or bool(actual_team)!=team:
                 # Raise to roll back the tab, item, order and stock together.
                 raise ValueError('O preço mudou. Feche e abra novamente para conferir o valor.')
+            if d.get('contact_id') is not None:
+                from email_receipts import bind
+                contact_id=integer(d['contact_id'],1)
+                contact=c.execute('SELECT name FROM receipt_contacts WHERE id=?',(contact_id,)).fetchone()
+                if not contact or contact['name']!=name:
+                    raise ValueError('O cadastro mudou. Escolha novamente.')
+                bind(c,tid,name,contact_id)
             audit(c,'pedido pelo painel',dict(comanda=tid,pedido=oid,status=status,total=total))
         return jsonify(ok=True,order_id=oid,tab_id=tid),201
 
@@ -658,6 +672,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             if not allow_event('order',table):return error('Aguarde antes de enviar outro pedido',429)
             selected=selection(c,d.get('items'))
             tid, team = open_tab(c, table, name, d)
+            from email_receipts import guard_public_name
+            guard_public_name(c,tid,name,d.get('previous'))
             token=secrets.token_urlsafe(24)
             oid=c.execute('INSERT INTO orders(tab_id,customer,note,created_at,tracking,request_key,request_hash) VALUES(?,?,?,?,?,?,?)',(tid,name,str(d.get('note',''))[:300],now(),token,key,fingerprint)).lastrowid
             insert_items(c,oid,selected,team)
@@ -847,12 +863,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                          if p['total']>p['received'] and (customer is None or p['customer']==customer)]
             if unassigned:
                 allocations=[(None,balance)]
+            paid_customers=set()
             for method,value in entries:
                 while value:
                     name, pending=allocations[0]
                     part=min(value,pending)
                     c.execute('INSERT INTO payments(tab_id,method,amount,created_at,customer) VALUES(?,?,?,?,?)',
                               (tid,method,part,now(),name))
+                    paid_customers.add(name)
                     value-=part
                     if part==pending:
                         allocations.pop(0)
@@ -865,10 +883,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 c.execute('UPDATE tabs SET paid=1,closed_at=?,payment=? WHERE id=?',
                           (now(),'Misto' if len(methods)>1 else (methods[0] if methods else ''),tid))
             audit(c,'pagamento comanda',{'id':tid,'valor':amount,'cliente':customer})
+            from email_receipts import enqueue_after_payment
+            enqueue_after_payment(c,tid,paid_customers)
         return jsonify(ok=True,balance=balance-amount)
     replace('close_tab',close_tab)
     from cash_adjustments import register_adjustments
     register_adjustments(app, db, protected, now, audit, payload, integer, error, tab_total, paid)
+    from email_receipts import register as register_receipts
+    register_receipts(app,db,protected,payload,integer,error,audit)
     from balcao import register_documents
     register_documents(app, db, protected, catalog)
     replace('home', app.view_functions['public_menu'])

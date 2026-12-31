@@ -191,5 +191,10 @@ if __name__=='__main__':
    start()
   except Exception:
    print('Átrio Backup: inicialização indisponível; caixa preservado')
+ try:
+  from email_receipts import start as start_receipts
+  start_receipts(db)
+ except Exception:
+  print('Átrio E-mail: inicialização indisponível; caixa preservado')
  from waitress import serve
  serve(app,host='0.0.0.0',port=int(os.environ.get('PORT',5000)))

@@ -176,6 +176,10 @@ async function openAddition(tid=null,newTable=null){
   const tab=tid===null?null:state.tabs.find(t=>t.id===tid);
   if(!connected||(tid!==null&&!tab))throw Error('Atualize a comanda antes de lançar.');
   const {products,key}=await api('/api/admin/additions');
+  const contacts=await api('/api/admin/receipt-contacts').then(result=>result.contacts).catch(()=>[]);
+  const contact=$('addContact');
+  contact.replaceChildren(new Option('Sem cadastro',''));
+  for(const c of contacts)contact.add(new Option(c.name+' · '+c.kind+(c.email?' · '+c.email:''),c.id));
   const form=$('addForm'), modal=$('addition'), customer=$('addParent'), list=$('addProduct');
   const options=$('addOptions'), submit=$('addConfirm'), search=$('addSearch'), name=$('addName');
   const parents=tab?tab.orders.filter(o=>!o.panel_parent&&o.status!=='Cancelado').reverse():[];
@@ -202,7 +206,9 @@ async function openAddition(tid=null,newTable=null){
   let saving=false,retryBody=null;
   function preview(){
     const manual=customer.value==='new';
+    $('addContactField').hidden=!manual;
     $('addNameField').hidden=!manual;
+    name.readOnly=!!contact.value&&manual;
     name.required=manual;
     submit.disabled=saving||!selected()||!customer.value||(manual&&!name.value.trim())||!$('addQty').validity.valid;
     submit.textContent=selected()?'Adicionar · '+money(total()):'Adicionar item';
@@ -226,6 +232,7 @@ async function openAddition(tid=null,newTable=null){
     customize();
   }
   customer.onchange=search.oninput=choices;
+  contact.onchange=()=>{name.value=contacts.find(c=>String(c.id)===contact.value)?.name||'';preview()};
   list.onchange=customize;
   name.oninput=options.onchange=$('addQty').oninput=preview;
   $('addCancel').onclick=()=>modal.close();
@@ -237,7 +244,7 @@ async function openAddition(tid=null,newTable=null){
     const data={key,team:!!tab?.team_mode,total:total(),
       item:{id:selected().id,qty:+$('addQty').value,options:extras().map(x=>x.name)},
       note:$('addNote').value,delivered:$('addStage').value==='served'};
-    if(manual)Object.assign(data,{name:name.value.trim(),tab_id:tid,table:newTable,location:studio.value,bed:studio.value==='Maca'?bed.value:''});
+    if(manual)Object.assign(data,{name:name.value.trim(),tab_id:tid,table:newTable,location:studio.value,bed:studio.value==='Maca'?bed.value:'',contact_id:contact.value?+contact.value:null});
     else data.parent=+customer.value;
     const path=manual?'/api/admin/orders/manual':'/api/admin/tabs/'+tid+'/add';
     if(retryBody&&retryBody!==JSON.stringify({path,data})){
@@ -281,6 +288,7 @@ function cashierTab(tab){
     ${tab.unassigned?`<p>${money(tab.unassigned)} registrado sem identificação do cliente.</p>`:''}
     ${tab.people.map((person,index)=>`<section class="order">
       <h3>${safe(person.customer)}</h3>
+      <button data-email-tab="${tab.id}" data-email-customer="${safe(person.customer)}">Cadastro / e-mail</button>
       <ul>${tab.orders.filter(o=>o.customer===person.customer&&o.status!=='Cancelado').flatMap(o=>o.items)
            .map(i=>`<li>${i.qty} × ${safe(i.product_name)} · ${money(i.qty*i.unit_price-(i.line_discount||0))}${i.line_discount?" · Abatimento "+money(i.line_discount):""}</li>`).join('')}</ul>
       <p>Consumo ${money(person.total)} · Pago ${money(person.received)} · Saldo ${money(person.total-person.received)}</p>
@@ -567,7 +575,7 @@ async function closedTabs(){
     return `<p>Comanda #${tab.id} · ${placeLabel(tab.table_no,tab.studio_location)} · ${safe(tab.customer||'')} · ${safe(time)}<br>
       <a href="${path}/recibo" target="_blank" rel="noopener">Recibo</a> ·
       <a href="${path}/consumacao" target="_blank" rel="noopener">Comprovante de consumação</a> · <button data-adjust-tab="${tab.id}">Corrigir comanda</button>
-      ${tab.customers.map(person=>`<br><a href="${path}/recibo?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Recibo de ${safe(person.customer)}</a>`).join('')}</p>`;
+      ${tab.customers.map(person=>`<br><a href="${path}/recibo?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Recibo de ${safe(person.customer)}</a> <button data-email-tab="${tab.id}" data-email-customer="${safe(person.customer)}">Cadastro / e-mail</button>`).join('')}</p>`;
   }).join('')||'<p>Nenhuma comanda encerrada.</p>';
 }
 $('closedtabs').onclick=async()=>{

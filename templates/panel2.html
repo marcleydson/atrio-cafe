@@ -57,7 +57,7 @@
 <section id="management" hidden><details class="card"><summary>Categorias</summary><div id="categories"></div><button id="newcat">Nova categoria</button></details>
 <section class="card"><h2>Produtos e estoque</h2><div class="bar"><input id="search" type="search" aria-label="Pesquisar produto" placeholder="Buscar por produto ou categoria"><select id="stockfilter" aria-label="Exibição do estoque"><option value="">Todos os produtos</option><option value="out">Sem estoque</option><option value="limited">Estoque controlado</option><option value="free">Estoque livre</option><option value="off">Indisponíveis</option></select></div><p id="matching" class="muted"></p><p><a href="/cardapio" target="_blank" rel="noopener">Ver cardápio público</a> · <a href="/api/admin/cardapio/exportar">Exportar cardápio para publicação</a></p><button id="newproduct">Novo produto</button><div id="products"></div></section></section>
 <section id="finance" class="card" hidden><label>Data de referência <input id="day" type="date"></label><div class="fields"><button id="report">Relatório diário</button><button id="monthly">Relatório mensal</button><button id="cash">Fechar caixa (dinheiro)</button></div><div id="reportout" aria-live="polite"></div></section>
-<section id="settings" class="card" hidden><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas e do estúdio</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div><details class="install-guide">
+<section id="settings" class="card" hidden><h2>Equipe e clientes</h2><p>Cadastre contatos e a autorização para receber a consumação individual.</p><button id="receiptContacts">Cadastrar e gerenciar contatos</button><div id="receiptContactStatus"></div><p><a href="/qrcodes" target="_blank" rel="noopener">QR Codes das mesas e do estúdio</a></p><button id="audit">Histórico de alterações</button><div id="auditout"></div><details class="install-guide">
 <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5"/></svg>Instalar Átrio Gestão</summary>
 <button type="button" class="primary" hidden>Instalar neste aparelho</button>
 <p><strong>iPhone</strong> · Abra esta página no Safari. Toque em Compartilhar e depois em Adicionar à Tela de Início. Se aparecer a opção Abrir como App da Web, deixe-a ativada. Toque em Adicionar.</p>
@@ -74,6 +74,7 @@
     <div class="split"><h2 id="addTitle">Adicionar item</h2><button id="addCancel" type="button" aria-label="Fechar">✕</button></div>
     <p id="addPlace"></p>
     <label id="addParentField">Cliente e pedido de referência<select id="addParent" required></select></label>
+    <label id="addContactField" hidden>Cadastro existente (opcional)<select id="addContact"><option value="">Sem cadastro</option></select></label>
     <label id="addNameField" hidden>Nome do cliente<input id="addName" maxlength="60" autocomplete="off" placeholder="Ex. João"></label>
     <div id="addStudioField" hidden>
       <label>Local no estúdio<select id="addStudioLocation"><option>Recepção</option><option>Espera</option><option>Maca</option></select></label>
@@ -106,4 +107,22 @@
 <p class="muted">Registre somente valores já recebidos. Este lançamento é manual e não aciona o PagBank.</p>
 <button class="primary" id="accept">Confirmar recebimento</button>
 </form></dialog>
-<script src="/static/panel2.js?v=329"></script><script src="/static/cash_adjustments.js?v=1"></script><script src="/static/instalar.js"></script></body></html>
+<dialog id="receiptContactDialog" aria-labelledby="receiptContactTitle" style="width:min(94vw,570px);max-height:90dvh;overflow:auto">
+  <form method="dialog" class="split"><h2 id="receiptContactTitle">Equipe e clientes</h2><button>Fechar</button></form>
+  <p id="receiptAvailability"></p>
+  <label>Cadastro<select id="receiptContactSelect"><option value="">Novo cadastro</option></select></label>
+  <form id="receiptContactForm">
+    <label>Nome completo<input maxlength="60" id="receiptContactName" required autocomplete="off"></label>
+    <label>Tipo<select id="receiptContactKind"><option>Equipe</option><option>Cliente</option></select></label>
+    <label>E-mail<input type="email" maxlength="254" id="receiptContactEmail" autocomplete="off"></label>
+    <label>WhatsApp (opcional, com DDI e DDD, somente números)<input inputmode="numeric" pattern="[0-9]{0,15}" maxlength="15" id="receiptContactPhone" autocomplete="off"></label>
+    <label>Preferência<select id="receiptContactPreference"><option value="none">Não receber mensagens</option><option value="email">E-mail</option></select></label>
+    <label class="check"><input type="checkbox" id="receiptContactConsent"> Confirmo que a pessoa autorizou receber seus próprios comprovantes de consumo neste e-mail.</label>
+    <p id="receiptContactError" role="alert"></p><button class="primary">Salvar cadastro</button>
+  </form>
+</dialog>
+<dialog id="receiptAccountDialog" aria-labelledby="receiptAccountTitle" style="width:min(94vw,570px);max-height:90dvh;overflow:auto">
+  <form method="dialog" class="split"><h2 id="receiptAccountTitle">Comprovante por e-mail</h2><button>Fechar</button></form>
+  <div id="receiptAccountBody"></div><p id="receiptAccountError" role="alert"></p>
+</dialog>
+<script src="/static/panel2.js?v=330"></script><script src="/static/email_receipts.js?v=1"></script><script src="/static/cash_adjustments.js?v=1"></script><script src="/static/instalar.js"></script></body></html>
