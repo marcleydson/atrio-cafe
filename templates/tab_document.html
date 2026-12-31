@@ -57,6 +57,7 @@
     {% for item in items %}
       <tr><td>{{ item.qty }} x {{ item.product_name }}{% if item.customization %}<br>{{ item.customization }}{% endif %}</td>
       <td>{{ (item.qty * item.unit_price) | brl }}</td></tr>
+      {% if item.line_discount %}<tr><td>Abatimento</td><td>-{{ item.line_discount | brl }}</td></tr>{% endif %}
     {% endfor %}
     </tbody>
   </table>

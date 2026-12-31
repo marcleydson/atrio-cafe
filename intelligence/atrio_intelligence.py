@@ -82,11 +82,15 @@ def snapshot(path, *, days=90, now=None, environment="teste"):
     methods = defaultdict(int)
     hours = defaultdict(lambda: [0, 0])
     stock = []
+
     with closing(connect_readonly(path)) as c:
+        # Support older read-only snapshots awaiting the operational migration.
+        discount = "i.line_discount" if "line_discount" in {row[1] for row in c.execute("PRAGMA table_info(order_items)")} else "0"
+        active_payment = "voided_at IS NULL AND " if "voided_at" in {row[1] for row in c.execute("PRAGMA table_info(payments)")} else ""
         # Separate order, item and ledger queries; joining payments to items multiplies
         # receipts when there are split or partial payments.
         for stamp, status, total in c.execute(
-            "SELECT o.created_at,o.status,COALESCE(SUM(i.qty*i.unit_price),0) "
+            f"SELECT o.created_at,o.status,COALESCE(SUM(i.qty*i.unit_price-{discount}),0) "
             "FROM orders o LEFT JOIN order_items i ON i.order_id=o.id WHERE " +
             time_filter.format("o.created_at", "o.created_at") + " GROUP BY o.id", params
         ):
@@ -98,15 +102,17 @@ def snapshot(path, *, days=90, now=None, environment="teste"):
                 d[2] += 1
                 hours[(stamp.date(), stamp.hour)][0] += 1
                 hours[(stamp.date(), stamp.hour)][1] += cents(total)
-        for stamp, name, qty, price, cost in c.execute(
-            "SELECT o.created_at,i.product_name,i.qty,i.unit_price,i.unit_cost "
+        for stamp, name, qty, price, cost, reduction in c.execute(
+            f"SELECT o.created_at,i.product_name,i.qty,i.unit_price,i.unit_cost,{discount} "
             "FROM order_items i JOIN orders o ON o.id=i.order_id "
-            "WHERE o.status<>'Cancelado' AND " + time_filter.format("o.created_at", "o.created_at"), params
+            "WHERE o.status<>'Cancelado' AND i.qty<>0 AND " + time_filter.format("o.created_at", "o.created_at"), params
         ):
             day = local_stamp(stamp).date()
             if not isinstance(qty, int) or qty <= 0:
                 raise ValueError("Quantidade de venda inválida")
-            revenue = cents(price) * qty
+            revenue = cents(price) * qty - cents(reduction)
+            if revenue < 0:
+                raise ValueError("Abatimento excede valor do item")
             known_cost = cents(cost) * qty if cost is not None else 0
             unknown = qty if cost is None or cost == 0 else 0
             d = daily[day]
@@ -119,7 +125,7 @@ def snapshot(path, *, days=90, now=None, environment="teste"):
             p[2] += known_cost
             p[3] += unknown
         for stamp, method, amount in c.execute(
-            "SELECT created_at,method,amount FROM payments WHERE " +
+            "SELECT created_at,method,amount FROM payments WHERE " + active_payment +
             time_filter.format("created_at", "created_at"), params
         ):
             day = local_stamp(stamp).date()
@@ -129,7 +135,7 @@ def snapshot(path, *, days=90, now=None, environment="teste"):
             methods[(day, method)] += amount
         for stamp, total in c.execute(
             "SELECT t.closed_at,COALESCE(SUM(CASE WHEN o.status<>'Cancelado' "
-            "THEN i.qty*i.unit_price ELSE 0 END),0) FROM tabs t "
+            f"THEN i.qty*i.unit_price-{discount} ELSE 0 END),0) FROM tabs t "
             "LEFT JOIN orders o ON o.tab_id=t.id LEFT JOIN order_items i ON i.order_id=o.id "
             "WHERE t.paid=1 AND " + time_filter.format("t.closed_at", "t.closed_at") +
             " GROUP BY t.id", params
@@ -161,8 +167,8 @@ def snapshot(path, *, days=90, now=None, environment="teste"):
         ["atualizado_em", now.astimezone(TZ).isoformat(timespec="seconds")],
         ["periodo_inicio", start.isoformat()], ["periodo_fim", today.isoformat()],
         ["fuso", str(TZ)], ["moeda", "BRL (centavos inteiros)"],
-        ["criterio_vendas", "Data do pedido; nao cancelado; inclui comandas abertas"],
-        ["criterio_recebimentos", "Data do lancamento em payments; inclui parciais"],
+        ["criterio_vendas", "Data do pedido; nao cancelado; inclui comandas abertas e abatimentos"],
+        ["criterio_recebimentos", "Data do lancamento em payments; inclui parciais e exclui lancamentos anulados"],
         ["criterio_ticket", "Valor das comandas quitadas e encerradas / numero de comandas"],
         ["criterio_margem", "Receita menos custo historico registrado; vazio se custo ausente ou zero"],
         ["limites", "Sem taxas bancarias, despesas operacionais, estornos ou lucro liquido verificados"],

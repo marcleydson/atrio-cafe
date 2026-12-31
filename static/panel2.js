@@ -70,6 +70,15 @@ function updateRegion(id,html){
 function orderTime(s){
   return new Date(s).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Maceio'});
 }
+function priorDay(s){
+  return !!s&&new Date(s).toLocaleDateString('sv-SE',{timeZone:'America/Maceio'})!==localDay();
+}
+function orderDate(s){
+  return new Date(s).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'America/Maceio'});
+}
+function tabDate(t){
+  return priorDay(t.opened_at)?' · Aberta em '+orderDate(t.opened_at):'';
+}
 function action(o,status,label,item=null){
   return `<button data-order="${o.id}" data-status="${status}" data-revision="${o.revision}" ${label==='Enviar para preparo'?'data-acknowledge':''} ${item===null?'':`data-item="${item}"`}>${label}</button>`;
 }
@@ -102,7 +111,7 @@ async function openRecipe(id){
 }
 function orderHeader(o){
   return `<strong>#${o.id} · ${placeLabel(o.table,o.studio_location)} · ${safe(o.customer)}${o.panel_parent?' · Balcão':''}</strong> <span class="pill">${safe(o.status)}</span>
-    <small> · ${orderTime(o.created_at)}</small>`;
+    <small> · ${orderDate(o.created_at)} · ${orderTime(o.created_at)}</small>`;
 }
 function receiveOrder(o){
   return o.items.every(i=>i.retail)
@@ -159,34 +168,43 @@ function teamControl(tab){
   const original=prices.reduce((v,i)=>v+i.qty*i.regular,0);
   const team=prices.reduce((v,i)=>v+i.qty*i.team,0);
   const current=tab.team_mode?`<p><b>Equipe</b> · Original ${money(original)} · Desconto ${money(original-team)}</p>`:'';
-  if(tab.received||!items.length)return current;
+  if(tab.received||!items.length||items.some(i=>i.line_discount>0))return current;
   const note=prices.some(i=>i.regular===i.team)?'<small>Itens sem desconto mantêm o preço normal.</small>':'';
   return current+`<button data-team="${tab.id}">${tab.team_mode?'Desfazer preço de equipe':'Aplicar preço de equipe'} · ${money(tab.team_mode?original:team)}</button>`+note;
 }
-async function openAddition(tid){
-  const tab=state.tabs.find(t=>t.id===tid);
-  if(!connected||!tab)throw Error('Atualize a comanda antes de lançar.');
+async function openAddition(tid=null,newTable=null){
+  const tab=tid===null?null:state.tabs.find(t=>t.id===tid);
+  if(!connected||(tid!==null&&!tab))throw Error('Atualize a comanda antes de lançar.');
   const {products,key}=await api('/api/admin/additions');
   const form=$('addForm'), modal=$('addition'), customer=$('addParent'), list=$('addProduct');
-  const options=$('addOptions'), submit=$('addConfirm'), search=$('addSearch');
-  const parents=tab.orders.filter(o=>!o.panel_parent).reverse();
-  const single=new Set(parents.map(o=>o.customer)).size===1;
+  const options=$('addOptions'), submit=$('addConfirm'), search=$('addSearch'), name=$('addName');
+  const parents=tab?tab.orders.filter(o=>!o.panel_parent&&o.status!=='Cancelado').reverse():[];
+  const distinct=[...new Map(parents.map(o=>[o.customer,o])).values()];
   form.reset();
+  $('addTitle').textContent=tab?'Adicionar item':'Novo pedido';
   $('addError').textContent='';
-  $('addPlace').textContent=placeLabel(tab.table_no,tab.studio_location)+' · Comanda #'+tid+(tab.team_mode?' · Preço de equipe':'');
+  $('addPlace').textContent=tab?placeLabel(tab.table_no,tab.studio_location)+' · Comanda #'+tid+tabDate(tab)+(tab.team_mode?' · Preço de equipe':''):(newTable===8?'Estúdio · Nova comanda':'Mesa '+newTable+' · Nova comanda');
+  $('addParentField').hidden=!tab;
   customer.replaceChildren(new Option('Escolha quem pediu',''));
-  for(const o of parents){
-    customer.add(new Option(o.customer+' · #'+o.id+' · '+o.items.map(i=>i.product_name).join(', ')+(o.status==='Cancelado'?' (cancelado)':''),o.id));
-  }
-  if(single)customer.value=parents.find(o=>o.status!=='Cancelado')?.id||parents[0].id;
-  const unit=p=>tab.team_mode&&p.team_price>0&&p.team_price<=p.price?p.team_price:p.price;
+  for(const o of distinct)customer.add(new Option(o.customer+' · #'+o.id,o.id));
+  customer.add(new Option('+ Novo cliente','new'));
+  if(!tab||distinct.length===0)customer.value='new';
+  else if(distinct.length===1)customer.value=distinct[0].id;
+  $('addStudioField').hidden=!!tab||newTable!==8;
+  const studio=$('addStudioLocation'), bed=$('addBed');
+  studio.onchange=()=>{$('addBedField').hidden=studio.value!=='Maca';if(studio.value!=='Maca')bed.value='';};
+  studio.onchange();
+  const unit=p=>tab?.team_mode&&p.team_price>0&&p.team_price<=p.price?p.team_price:p.price;
   const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
   const selected=()=>products.find(p=>p.id===Number(list.value));
   const extras=()=>Array.from(options.querySelectorAll('input:checked:not(#standardMilk)'),el=>selected().options[+el.value]);
   const total=()=>Number($('addQty').value)*(unit(selected())+extras().reduce((v,x)=>v+x.price,0));
-  let saving=false;
+  let saving=false,retryBody=null;
   function preview(){
-    submit.disabled=saving||!selected()||!customer.value||!$('addQty').validity.valid;
+    const manual=customer.value==='new';
+    $('addNameField').hidden=!manual;
+    name.required=manual;
+    submit.disabled=saving||!selected()||!customer.value||(manual&&!name.value.trim())||!$('addQty').validity.valid;
     submit.textContent=selected()?'Adicionar · '+money(total()):'Adicionar item';
   }
   function customize(){
@@ -199,7 +217,7 @@ async function openAddition(tid){
   }
   function choices(){
     const query=normalize(search.value.trim());
-    const prior=new Set(tab.orders.filter(o=>(o.panel_parent||o.id)===+customer.value&&o.status!=='Cancelado').flatMap(o=>o.items.map(i=>i.product_id)));
+    const prior=new Set((tab?.orders||[]).filter(o=>(o.panel_parent||o.id)===+customer.value&&o.status!=='Cancelado').flatMap(o=>o.items.map(i=>i.product_id)));
     const matches=products.filter(p=>normalize([p.name,p.flavor,p.category].join(' ')).includes(query));
     matches.sort((a,b)=>Number(prior.has(b.id))-Number(prior.has(a.id)));
     list.replaceChildren(new Option(matches.length?'Escolha o produto':'Nenhum produto encontrado',''));
@@ -209,23 +227,36 @@ async function openAddition(tid){
   }
   customer.onchange=search.oninput=choices;
   list.onchange=customize;
-  options.onchange=$('addQty').oninput=preview;
+  name.oninput=options.onchange=$('addQty').oninput=preview;
   $('addCancel').onclick=()=>modal.close();
   modal.oncancel=e=>{if(saving)e.preventDefault()};
   form.onsubmit=async e=>{
     e.preventDefault();
     if(saving||submit.disabled)return;
-    const data={key,parent:+customer.value,team:!!tab.team_mode,total:total(),
+    const manual=customer.value==='new';
+    const data={key,team:!!tab?.team_mode,total:total(),
       item:{id:selected().id,qty:+$('addQty').value,options:extras().map(x=>x.name)},
       note:$('addNote').value,delivered:$('addStage').value==='served'};
+    if(manual)Object.assign(data,{name:name.value.trim(),tab_id:tid,table:newTable,location:studio.value,bed:studio.value==='Maca'?bed.value:''});
+    else data.parent=+customer.value;
+    const path=manual?'/api/admin/orders/manual':'/api/admin/tabs/'+tid+'/add';
+    if(retryBody&&retryBody!==JSON.stringify({path,data})){
+      $('addError').textContent='O envio anterior não foi confirmado. Confira a comanda antes de alterar ou lançar de novo.';
+      return;
+    }
     saving=true;
     for(const el of form.elements)el.disabled=true;
     try{
-      const result=await api('/api/admin/tabs/'+tid+'/add','POST',data);
+      const result=await api(path,'POST',data);
       modal.close();
       await refresh();
+      const opened=result.tab_id||tid;
+      if(opened&&!state.tabs.some(t=>t.id===opened))await refresh();
+      if(opened)showCashierTab(opened);
       if(result.duplicate)alert('O pedido #'+result.order_id+' já estava lançado. Confira a comanda.');
     }catch(err){
+      // A transport failure is ambiguous. Keep this key and prevent changing the order.
+      if(!err.status||err.status>=500)retryBody=JSON.stringify({path,data});
       $('addError').textContent=err.message;
     }finally{
       saving=false;
@@ -236,21 +267,22 @@ async function openAddition(tid){
   choices();
   modal.showModal();
   modal.scrollTop=0;
+  if(customer.value==='new')name.focus();else search.focus();
 }
 
 function cashierTab(tab){
   const path='/balcao/comandas/'+tab.id;
   const active=tab.orders.some(o=>!['Entregue','Cancelado'].includes(o.status));
   return `<details class="tab" data-expand="cash-${tab.id}">
-    <summary>${placeLabel(tab.table_no,tab.studio_location)} · #${tab.id} · Saldo ${money(tab.balance)}</summary>
+    <summary>${placeLabel(tab.table_no,tab.studio_location)} · #${tab.id}${tabDate(tab)} · Saldo ${money(tab.balance)}</summary>
     <p>Total ${money(tab.total)} · Pago ${money(tab.received)}</p>
-    <button data-add-tab="${tab.id}">+ Adicionar item</button>
+    <button data-add-tab="${tab.id}">+ Adicionar item</button> <button data-adjust-tab="${tab.id}">Corrigir comanda</button>
     ${teamControl(tab)}
     ${tab.unassigned?`<p>${money(tab.unassigned)} registrado sem identificação do cliente.</p>`:''}
     ${tab.people.map((person,index)=>`<section class="order">
       <h3>${safe(person.customer)}</h3>
       <ul>${tab.orders.filter(o=>o.customer===person.customer&&o.status!=='Cancelado').flatMap(o=>o.items)
-           .map(i=>`<li>${i.qty} × ${safe(i.product_name)} · ${money(i.qty*i.unit_price)}</li>`).join('')}</ul>
+           .map(i=>`<li>${i.qty} × ${safe(i.product_name)} · ${money(i.qty*i.unit_price-(i.line_discount||0))}${i.line_discount?" · Abatimento "+money(i.line_discount):""}</li>`).join('')}</ul>
       <p>Consumo ${money(person.total)} · Pago ${money(person.received)} · Saldo ${money(person.total-person.received)}</p>
       <a href="${path}/consumacao?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Comprovante individual</a>
       ${person.received>0&&person.total===person.received?` · <a href="${path}/recibo?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Recibo individual</a>`:''}
@@ -277,10 +309,10 @@ function tabs(){
   $('central').hidden=!notices.length;
   $('pending').textContent=notices.length?`${notices.length} pendência(s)`:'Sem pendências';
   $('pending').classList.toggle('has-pending',notices.length>0);
-  updateRegion('alerts',notices.map(n=>`<div class="notice tab order-new"><strong>${orderTime(n.at)}</strong> · ${n.html}</div>`).join('')||'<p>Sem pedidos novos ou chamados.</p>');
+  updateRegion('alerts',notices.map(n=>`<div class="notice tab order-new"><strong>${orderDate(n.at)} · ${orderTime(n.at)}</strong> · ${n.html}</div>`).join('')||'<p>Sem pedidos novos ou chamados.</p>');
   updateRegion('queue',live.map(orderSummary).join('')||'<p>Nenhum pedido em andamento.</p>');
   updateRegion('tabs',state.tabs.map(t=>`<details class="tab" data-expand="table-${t.id}">
-    <summary>${placeLabel(t.table_no,t.studio_location)} · Comanda #${t.id} · Saldo ${money(t.balance)}</summary>
+    <summary>${placeLabel(t.table_no,t.studio_location)} · Comanda #${t.id}${tabDate(t)} · Saldo ${money(t.balance)}</summary>
     <button data-add-tab="${t.id}">+ Adicionar item</button>
     ${orders.filter(o=>o.table===t.table_no).map(orderSummary).join('')}</details>`).join('')||'<p>Nenhuma comanda aberta.</p>');
   const kitchen=live.map(o=>({...o,items:o.items.filter(i=>!i.retail)}))
@@ -534,7 +566,7 @@ async function closedTabs(){
     const time=new Date(tab.closed_at).toLocaleString('pt-BR');
     return `<p>Comanda #${tab.id} · ${placeLabel(tab.table_no,tab.studio_location)} · ${safe(tab.customer||'')} · ${safe(time)}<br>
       <a href="${path}/recibo" target="_blank" rel="noopener">Recibo</a> ·
-      <a href="${path}/consumacao" target="_blank" rel="noopener">Comprovante de consumação</a>
+      <a href="${path}/consumacao" target="_blank" rel="noopener">Comprovante de consumação</a> · <button data-adjust-tab="${tab.id}">Corrigir comanda</button>
       ${tab.customers.map(person=>`<br><a href="${path}/recibo?cliente=${safe(encodeURIComponent(person.customer))}" target="_blank" rel="noopener">Recibo de ${safe(person.customer)}</a>`).join('')}</p>`;
   }).join('')||'<p>Nenhuma comanda encerrada.</p>';
 }
@@ -555,21 +587,42 @@ function liveOverview(){
   $('free').textContent=(7-occupied)+' livres';
   $('active').textContent=orders.length;
   $('ready').textContent='Para entregar · '+orders.filter(o=>o.status==='Pronto').length;
-  const html=Array.from({length:7},(_,i)=>{
-    const t=tabs.find(t=>t.table_no===i+1);
-    const label='Mesa 0'+(i+1);
-    return t?'<button data-table="'+t.id+'">'+label+'<small>'+money(t.balance)+'</small></button>':'<div>'+label+'<small>Livre</small></div>';
-  }).join('');
-  if($('floor').innerHTML!==html)$('floor').innerHTML=html;
+  updateRegion('floor',floorMarkup());
+  if($('quickLocation').open)updateRegion('quickPlaces',floorMarkup());
 }
-document.addEventListener('click',e=>{
-  const b=e.target.closest('[data-go],[data-table]');
+function floorMarkup(){
+  const tables=Array.from({length:7},(_,i)=>{
+    const n=i+1,t=state.tabs.find(t=>t.table_no===n),label='Mesa '+String(n).padStart(2,'0');
+    return t?`<button type="button" data-table="${t.id}">${label}<small>${money(t.balance)}${priorDay(t.opened_at)?' · dia anterior':''}</small></button>`:
+      `<button type="button" class="place-free" data-new-table="${n}">${label}<small>Livre · Novo pedido</small></button>`;
+  });
+  const studio=state.tabs.filter(t=>t.table_no<0&&t.studio_location);
+  return tables.join('')+`<button type="button" class="place-free" data-new-table="8">Estúdio<small>+ Novo pedido</small></button>`+
+    studio.map(t=>`<button type="button" data-table="${t.id}">Estúdio · ${safe(t.studio_location)}<small>#${t.id} · ${t.people.map(p=>safe(p.customer)).join(', ')} · ${money(t.balance)}${priorDay(t.opened_at)?' · dia anterior':''}</small></button>`).join('');
+}
+function showCashierTab(tid){
+  setView('cashier');
+  const row=document.querySelector('[data-expand="cash-'+tid+'"]');
+  if(row){expanded.add(row.dataset.expand);row.open=true;row.scrollIntoView({block:'center'})}
+}
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('[data-go],[data-table],[data-new-table],[data-quick-order]');
   if(!b)return;
-  setView(b.dataset.go||'service');
-  if(b.dataset.table){
-    const row=document.querySelector('[data-expand="table-'+b.dataset.table+'"]');
-    if(row){expanded.add(row.dataset.expand);row.open=true;row.scrollIntoView({block:'center'})}
-  }
+  try{
+    if(b.dataset.go){setView(b.dataset.go);return;}
+    if(!connected||!state)throw Error('Aguarde a reconexão do painel.');
+    if(b.hasAttribute('data-quick-order')){
+      updateRegion('quickPlaces',floorMarkup());
+      $('quickLocation').showModal();
+      return;
+    }
+    const quick=$('quickLocation').open;
+    if(quick)$('quickLocation').close();
+    if(b.dataset.table){
+      showCashierTab(+b.dataset.table);
+      if(quick)await openAddition(+b.dataset.table);
+    }else await openAddition(null,+b.dataset.newTable);
+  }catch(err){alert(err.message)}
 });
 function breakdown(list){
   const colors=['#985538','#297265','#c49346','#53453d'], total=sum(list);
@@ -609,11 +662,11 @@ async function report(month){
     const total=sum(r.items),cost=sum(r.items,'cost');
     out.innerHTML='<h2>Resumo de '+period.split('-').reverse().join('/')+'</h2>'+
       '<div class="pair"><div><h3>Recebido · '+money(sum(r.payments))+'</h3>'+breakdown(r.payments)+'</div>'+
-      '<div><h3>Pedidos do período</h3><p>Valor original · '+money(sum(r.items,'original'))+'</p><p>Desconto de equipe · '+money(sum(r.items,'original')-total)+'</p><p>Valor dos itens · '+money(total)+'</p><p>Custo cadastrado · '+money(cost)+'</p><p><b>Margem bruta estimada · '+money(total-cost)+'</b></p><p class="muted">Inclui comandas abertas. A estimativa depende dos custos cadastrados e não desconta despesas operacionais.</p></div></div>'+
+      '<div><h3>Pedidos do período</h3><p>Valor original · '+money(sum(r.items,'original'))+'</p><p>Desconto de equipe · '+money(sum(r.items,'original')-total-sum(r.items,'abatimento'))+'</p><p>Abatimentos justificados · '+money(sum(r.items,'abatimento'))+'</p><p>Valor dos itens · '+money(total)+'</p><p>Custo cadastrado · '+money(cost)+'</p><p><b>Margem bruta estimada · '+money(total-cost)+'</b></p><p class="muted">Inclui comandas abertas. A estimativa depende dos custos cadastrados e não desconta despesas operacionais.</p></div></div>'+
       '<h3>Produtos pedidos</h3><div class="scroll"><table><thead><tr><th>Produto</th><th>Qtd.</th><th>Valor</th><th>Custo</th><th>Margem</th></tr></thead><tbody>'+
       r.items.sort((a,b)=>b.total-a.total).map(p=>'<tr><td>'+safe(p.product_name)+'</td><td>'+p.qty+'</td><td>'+money(p.total)+'</td><td>'+money(p.cost)+'</td><td>'+money(p.total-p.cost)+'</td></tr>').join('')+
       '</tbody></table></div>'+(!r.items.length?'Sem pedidos no período.':'')+'<h3>Fechamentos</h3>'+
-      (r.cash.map(x=>'<p>'+safe(x.day)+' · Esperado '+money(x.expected)+' · Contado '+money(x.counted)+' · Diferença '+money(x.counted-x.expected)+' '+safe(x.note)+'</p>').join('')||'Nenhum fechamento registrado.');
+      (r.cash.map(x=>'<p>'+safe(x.day)+' · Esperado '+money(x.expected)+' · Contado '+money(x.counted)+' · Diferença '+money(x.counted-x.expected)+(x.expected_current!==x.expected?' · Esperado após correções '+money(x.expected_current)+' · Diferença atual '+money(x.counted-x.expected_current):'')+' '+safe(x.note)+'</p>').join('')||'Nenhum fechamento registrado.');
   }catch(e){if(id===queryId)out.textContent=e.message}
 }
 $('day').onchange=()=>{queryId++;$('reportout').replaceChildren()};

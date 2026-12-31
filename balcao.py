@@ -41,7 +41,7 @@ def register_documents(app, db, protected, catalog):
     def closed_tabs():
         with db() as connection:
             records = [dict(row) for row in connection.execute("""
-                SELECT t.id, t.table_no, t.closed_at,
+                SELECT t.id, t.table_no, t.closed_at, t.studio_location,
                     (SELECT customer FROM orders WHERE tab_id=t.id
                      AND status<>'Cancelado' ORDER BY id LIMIT 1) AS customer
                 FROM tabs t WHERE t.paid=1 AND t.closed_at IS NOT NULL
@@ -51,7 +51,7 @@ def register_documents(app, db, protected, catalog):
                 record['customers'] = [dict(row) for row in connection.execute("""
                     SELECT DISTINCT o.customer FROM orders o JOIN payments p
                         ON p.tab_id=o.tab_id AND p.customer=o.customer
-                    WHERE o.tab_id=? AND o.status<>'Cancelado'
+                    WHERE o.tab_id=? AND o.status<>'Cancelado' AND p.voided_at IS NULL
                     ORDER BY o.customer
                 """, (record['id'],))]
             return records
@@ -75,17 +75,17 @@ def register_documents(app, db, protected, catalog):
                 order_filter = ' AND o.customer=?'
                 payment_filter = ' AND customer=?'
             items = connection.execute(f"""
-                SELECT i.product_name, i.customization, i.qty, i.unit_price, o.customer
+                SELECT i.product_name, i.customization, i.qty, i.unit_price, i.line_discount, o.customer
                 FROM order_items i JOIN orders o ON o.id=i.order_id
-                WHERE o.tab_id=? AND o.status<>'Cancelado'{order_filter} ORDER BY o.id, i.id
+                WHERE o.tab_id=? AND o.status<>'Cancelado' AND i.qty>0{order_filter} ORDER BY o.id, i.id
             """, args).fetchall()
             if customer is not None and not items:
                 abort(404)
             payments = connection.execute(f"""
                 SELECT method, SUM(amount) AS amount, MAX(created_at) AS last_payment
-                FROM payments WHERE tab_id=?{payment_filter} GROUP BY method ORDER BY MIN(id)
+                FROM payments WHERE tab_id=? AND voided_at IS NULL{payment_filter} GROUP BY method ORDER BY MIN(id)
             """, args).fetchall()
-            total = sum(i['qty'] * i['unit_price'] for i in items)
+            total = sum(i['qty'] * i['unit_price'] - i['line_discount'] for i in items)
             received = sum(p['amount'] for p in payments)
             if kind == 'recibo' and (received < total or received <= 0
                                      or (customer is None and not tab['paid'])):

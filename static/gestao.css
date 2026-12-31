@@ -55,3 +55,10 @@ input[type=checkbox]{width:auto}#day{max-width:170px}#connection{color:#a32c1e}#
 #reportout h3{margin-top:8px}
 #matching{margin-bottom:10px}
 @media(max-width:720px){.bar{grid-template-columns:1fr}input,textarea,select{font-size:16px}#payment{padding:16px}.payrow{gap:6px}#dashboard button{min-height:40px}}
+
+#floor .place-free,#quickPlaces .place-free{border:1px dashed #beb8ad;background:#faf9f7;color:#756f66}
+#floor button,#quickPlaces button{min-height:58px;white-space:normal;overflow-wrap:anywhere}
+#quickPlaces{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:9px}
+#quickPlaces button{padding:12px 5px;border-radius:10px;border:1px solid #b9d9cd;background:#e5f2ed;color:#205b4b}
+#quickPlaces small{display:block;font-size:12px;margin-top:5px}
+#addition [hidden]{display:none!important}

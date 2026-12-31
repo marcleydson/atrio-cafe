@@ -87,6 +87,8 @@ def render(kind, tab, items, payments, total, received, details, customer, docum
             paragraph(value,23,True)
         if item['customization']:
             paragraph(item['customization'],20,False,False,18)
+        discount=item['line_discount'] if 'line_discount' in item.keys() else 0
+        if discount:paragraph('Abatimento: -'+money(discount),20,False,False,18)
         gap(5)
     rule()
     paragraph('Total da consumação: '+money(total),26,True)
@@ -170,6 +172,8 @@ def plain_text(kind,tab,items,payments,total,received,details,customer,document_
             for line in words:add(line)
             add(amount)
         if item['customization']:add('    '+str(item['customization']))
+        discount=item['line_discount'] if 'line_discount' in item.keys() else 0
+        if discount:add('    Abatimento: -'+money(discount))
     result.append('-'*columns)
     add('Total da consumacao: '+money(total))
     if receipt:

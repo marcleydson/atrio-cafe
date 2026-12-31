@@ -179,10 +179,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         return target
     with db() as c:
         version = c.execute('PRAGMA user_version').fetchone()[0]
-        needs_snapshot = version >= 3 and 'team_mode' not in {
-            row['name'] for row in c.execute('PRAGMA table_info(tabs)')}
+        needs_snapshot = version >= 3 and ('team_mode' not in {
+            row['name'] for row in c.execute('PRAGMA table_info(tabs)')} or 'line_discount' not in {
+            row['name'] for row in c.execute('PRAGMA table_info(order_items)')} or 'voided_at' not in {
+            row['name'] for row in c.execute('PRAGMA table_info(payments)')})
     if needs_snapshot:
-        snapshot = backup('antes-atrio-30-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+        snapshot = backup('antes-ajuste-comandas-'+datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
         with sqlite3.connect(snapshot) as check:
             if check.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise RuntimeError('Falha na verificação do backup anterior ao Átrio 3.0')
@@ -211,7 +213,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                                   house='INTEGER NOT NULL DEFAULT 0',
                                   pairing='INTEGER NOT NULL DEFAULT 0')
         fields['products'].update(recipe='TEXT', steps='TEXT', vessel='TEXT')
-        fields['order_items'].update(list_unit='INTEGER', team_unit='INTEGER')
+        fields['order_items'].update(list_unit='INTEGER', team_unit='INTEGER', line_discount='INTEGER NOT NULL DEFAULT 0')
         for table, cols in fields.items():
             have = {r['name'] for r in c.execute('PRAGMA table_info('+table+')')}
             for col, typ in cols.items():
@@ -243,11 +245,15 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             c.execute("INSERT INTO settings(key,value) VALUES('studio_shop',?)",(shop,))
         if version<2:
             c.execute("""INSERT INTO payments(tab_id,method,amount,created_at)
-                SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price),0),t.closed_at
+                SELECT t.id,COALESCE(NULLIF(t.payment,''),'Não informado'),COALESCE(SUM(i.qty*i.unit_price-i.line_discount),0),t.closed_at
                 FROM tabs t LEFT JOIN orders o ON o.tab_id=t.id LEFT JOIN order_items i ON i.order_id=o.id
                 WHERE t.paid=1 AND t.closed_at IS NOT NULL GROUP BY t.id""")
         if 'customer' not in {r['name'] for r in c.execute('PRAGMA table_info(payments)')}:
             c.execute('ALTER TABLE payments ADD COLUMN customer TEXT')
+        payment_cols={r['name'] for r in c.execute('PRAGMA table_info(payments)')}
+        for name in ('voided_at','void_reason'):
+            if name not in payment_cols:
+                c.execute('ALTER TABLE payments ADD COLUMN '+name+' TEXT')
         if version < 3:
             c.execute('PRAGMA user_version=3')
         corrected_count=reviewed_spellings(c,now())
@@ -578,6 +584,60 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             audit(c,'item pelo painel',dict(comanda=tid,pedido=oid,origem=parent,status=status,total=total))
         return jsonify(ok=True,order_id=oid),201
 
+    @app.post('/api/admin/orders/manual')
+    @protected()
+    def manual_order():
+        """Launch a first order or a new customer in an open tab from the panel."""
+        d=payload()
+        key=d.get('key')
+        name=d.get('name')
+        delivered=d.get('delivered')
+        team=d.get('team')
+        if not isinstance(key,str) or not re.fullmatch(r'[a-f0-9]{40}',key):
+            return error('Confira o identificador do lançamento.')
+        if not isinstance(name,str) or not name.strip() or len(name.strip())>60:
+            return error('Informe o nome do cliente (até 60 caracteres).')
+        name=name.strip()
+        if type(delivered) is not bool or type(team) is not bool:
+            return error('Confira os dados do lançamento.')
+        expected_total=integer(d.get('total'),0)
+        target=d.get('tab_id')
+        fingerprint=hashlib.sha256(json.dumps(d,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+        with db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            existing=c.execute('SELECT id,tab_id,panel_parent,request_hash FROM orders WHERE panel_key=?',(key,)).fetchone()
+            if existing:
+                if existing['panel_parent'] is not None or not secrets.compare_digest(existing['request_hash'] or '',fingerprint):
+                    return error('Confira os lançamentos anteriores antes de tentar novamente.',409)
+                return jsonify(ok=True,order_id=existing['id'],tab_id=existing['tab_id'],duplicate=True)
+            if target is not None:
+                tid=integer(target,1)
+                tab=c.execute('SELECT team_mode FROM tabs WHERE id=? AND closed_at IS NULL',(tid,)).fetchone()
+                if not tab:
+                    return error('A comanda foi encerrada. Atualize o painel.',409)
+                actual_team=bool(tab['team_mode'])
+                if c.execute("SELECT 1 FROM orders WHERE tab_id=? AND customer=? COLLATE NOCASE AND status<>'Cancelado'",(tid,name)).fetchone():
+                    return error('Este cliente já está na comanda. Selecione o nome na lista.',409)
+            else:
+                table=integer(d.get('table'),1,STUDIO)
+                if table!=STUDIO and c.execute('SELECT 1 FROM tabs WHERE table_no=? AND closed_at IS NULL',(table,)).fetchone():
+                    return error('A mesa já recebeu um pedido. Atualize e selecione a comanda aberta.',409)
+                tid,actual_team=open_tab(c,table,name,{'location':d.get('location'),'bed':d.get('bed','')})
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pb_test'").fetchone():
+                if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
+                    return error('Há um pagamento em andamento.',409)
+            selected=selection(c,[d.get('item')])
+            status='Entregue' if delivered else 'Novo'
+            oid=c.execute("""INSERT INTO orders(tab_id,customer,note,created_at,status,panel_key,request_hash)
+                VALUES(?,?,?,?,?,?,?)""",(tid,name,str(d.get('note',''))[:300],now(),status,key,fingerprint)).lastrowid
+            insert_items(c,oid,selected,actual_team)
+            total=c.execute('SELECT qty*unit_price FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
+            if total!=expected_total or bool(actual_team)!=team:
+                # Raise to roll back the tab, item, order and stock together.
+                raise ValueError('O preço mudou. Feche e abra novamente para conferir o valor.')
+            audit(c,'pedido pelo painel',dict(comanda=tid,pedido=oid,status=status,total=total))
+        return jsonify(ok=True,order_id=oid,tab_id=tid),201
+
     def place():
         d=payload(); table=integer(d.get('table'),1,STUDIO);name=str(d.get('name','')).strip()[:60]
         if online and not valid_table_code(table, d.get('table_code')):
@@ -615,8 +675,8 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         if not row or row['place']!=table:return error('Pedido não localizado',404)
         return jsonify(ok=True,order_id=row['id'],tracking=row['tracking'])
     def tab_total(c,tid):
-        return c.execute("SELECT COALESCE(SUM(qty*unit_price),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
-    def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=?',(tid,)).fetchone()[0]
+        return c.execute("SELECT COALESCE(SUM(qty*unit_price-line_discount),0) FROM orders JOIN order_items ON orders.id=order_id WHERE tab_id=? AND status<>'Cancelado'",(tid,)).fetchone()[0]
+    def paid(c,tid):return c.execute('SELECT COALESCE(SUM(amount),0) FROM payments WHERE tab_id=? AND voided_at IS NULL',(tid,)).fetchone()[0]
     @app.post('/api/admin/tabs/<int:tid>/team')
     @protected()
     def set_team(tid):
@@ -633,8 +693,10 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 if c.execute("SELECT 1 FROM pb_test WHERE tid=? AND state IN ('creating','pending','review')",(tid,)).fetchone():
                     return error('Há um pagamento em andamento.',409)
             items = rows(c, """SELECT i.id,qty,list_unit,team_unit,unit_price FROM order_items i
-                JOIN orders o ON o.id=i.order_id WHERE o.tab_id=? AND o.status<>'Cancelado'
+                JOIN orders o ON o.id=i.order_id WHERE o.tab_id=? AND o.status<>'Cancelado' AND i.qty>0
                 ORDER BY i.id""",(tid,))
+            if c.execute('SELECT 1 FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.tab_id=? AND i.line_discount>0 AND o.status<>?',(tid,'Cancelado')).fetchone():
+                return error('Ajuste o abatimento registrado antes de mudar o preço de equipe.',409)
             if not items or d.get('items') != [i['id'] for i in items]:
                 return error('A comanda mudou. Confira os itens.',409)
             prices = [recorded_prices(i) for i in items]
@@ -659,9 +721,9 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
 
     def customer_accounts(c, tid):
         return rows(c, '''
-            SELECT o.customer, SUM(i.qty*i.unit_price) AS total,
+            SELECT o.customer, SUM(i.qty*i.unit_price-i.line_discount) AS total,
                    COALESCE((SELECT SUM(p.amount) FROM payments p
-                             WHERE p.tab_id=o.tab_id AND p.customer=o.customer),0) AS received
+                             WHERE p.tab_id=o.tab_id AND p.customer=o.customer AND p.voided_at IS NULL),0) AS received
             FROM orders o JOIN order_items i ON i.order_id=o.id
             WHERE o.tab_id=? AND o.status<>'Cancelado'
             GROUP BY o.customer ORDER BY MIN(o.id)
@@ -674,7 +736,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             tabs=rows(c,'SELECT * FROM tabs WHERE closed_at IS NULL ORDER BY table_no')
             for t in tabs:
                 t['orders']=rows(c,'SELECT id,panel_parent,customer,note,status,created_at,cancel_reason,revision FROM orders WHERE tab_id=? ORDER BY id',(t['id'],))
-                for o in t['orders']:o['items']=rows(c,'SELECT id,retail,product_id,list_unit,team_unit,product_name,qty,unit_price,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? ORDER BY id',(o['status'],o['id']))
+                for o in t['orders']:o['items']=rows(c,'SELECT id,retail,product_id,list_unit,team_unit,product_name,qty,unit_price,line_discount,customization,prep_minutes,equipment,prep_started,COALESCE(prep_status,?) AS status FROM order_items WHERE order_id=? AND qty>0 ORDER BY id',(o['status'],o['id']))
                 t['people']=customer_accounts(c,t['id'])
                 t['total']=tab_total(c,t['id']);t['received']=paid(c,t['id']);t['balance']=t['total']-t['received']
                 t['unassigned']=t['received']-sum(p['received'] for p in t['people'])
@@ -690,7 +752,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
     stages = ('Novo', 'Em preparo', 'Pronto', 'Entregue')
 
     def update_items(c, oid, status, item_id=None):
-        condition = 'order_id=?'
+        condition = 'order_id=? AND qty>0'
         args = (oid,)
         if item_id is not None:
             condition += ' AND id=?'
@@ -713,7 +775,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             item_id=d.get('item_id')
             if item_id is not None:
                 item_id=integer(item_id,1)
-                item=c.execute('SELECT * FROM order_items WHERE id=? AND order_id=?',(item_id,oid)).fetchone()
+                item=c.execute('SELECT * FROM order_items WHERE id=? AND order_id=? AND qty>0',(item_id,oid)).fetchone()
                 if not item:return error('Item não encontrado',404)
                 current=item['prep_status'] or o['status']
                 if item['retail']:
@@ -724,7 +786,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                 c.execute('UPDATE order_items SET prep_status=? WHERE order_id=? AND prep_status IS NULL',
                           (o['status'],oid))
                 update_items(c,oid,status,item_id)
-                statuses={r[0] for r in c.execute('SELECT prep_status FROM order_items WHERE order_id=?',(oid,))}
+                statuses={r[0] for r in c.execute('SELECT prep_status FROM order_items WHERE order_id=? AND qty>0',(oid,))}
                 if statuses=={'Entregue'}:
                     status='Entregue'
                 elif statuses <= {'Pronto','Entregue'}:
@@ -733,12 +795,12 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
                     status='Em preparo'
             elif status=='Cancelado':
                 if not reason:return error('Informe a justificativa')
-                value=c.execute('SELECT COALESCE(SUM(qty*unit_price),0) FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
+                value=c.execute('SELECT COALESCE(SUM(qty*unit_price-line_discount),0) FROM order_items WHERE order_id=?',(oid,)).fetchone()[0]
                 if paid(c,o['tab_id'])>tab_total(c,o['tab_id'])-value:return error('Há pagamento registrado; cancelamento excede saldo')
                 account=next((p for p in customer_accounts(c,o['tab_id']) if p['customer']==o['customer']),None)
                 if account and account['received']>account['total']-value:
                     return error('Este cliente já pagou parte deste consumo',409)
-                for i in c.execute('SELECT * FROM order_items WHERE order_id=? AND stock_used=1',(oid,)):
+                for i in c.execute('SELECT * FROM order_items WHERE order_id=? AND stock_used=1 AND qty>0',(oid,)):
                     c.execute('UPDATE products SET stock=stock+? WHERE id=?',(i['qty'],i['product_id']))
             elif status not in stages:return error('Status inválido')
             if item_id is None:
@@ -799,12 +861,14 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
             active=c.execute("SELECT 1 FROM orders WHERE tab_id=? AND status NOT IN ('Entregue','Cancelado')",(tid,)).fetchone()
             keep_open=d.get('keep_open') or (active and 'expected_balance' in d)
             if amount==balance and customer is None and not keep_open:
-                methods=[r[0] for r in c.execute('SELECT DISTINCT method FROM payments WHERE tab_id=?',(tid,))]
+                methods=[r[0] for r in c.execute('SELECT DISTINCT method FROM payments WHERE tab_id=? AND voided_at IS NULL',(tid,))]
                 c.execute('UPDATE tabs SET paid=1,closed_at=?,payment=? WHERE id=?',
                           (now(),'Misto' if len(methods)>1 else (methods[0] if methods else ''),tid))
             audit(c,'pagamento comanda',{'id':tid,'valor':amount,'cliente':customer})
         return jsonify(ok=True,balance=balance-amount)
     replace('close_tab',close_tab)
+    from cash_adjustments import register_adjustments
+    register_adjustments(app, db, protected, now, audit, payload, integer, error, tab_total, paid)
     from balcao import register_documents
     register_documents(app, db, protected, catalog)
     replace('home', app.view_functions['public_menu'])
@@ -903,9 +967,11 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         if len(period) not in (7,10):return error('Data inválida')
         with db() as c:
             c.execute('BEGIN')
-            pay=rows(c,"SELECT method,SUM(amount) total FROM payments WHERE substr(datetime(created_at,'-3 hours'),1,?)=? GROUP BY method ORDER BY total DESC",(len(period),period))
-            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price) total,SUM(qty*COALESCE(list_unit,unit_price)) original,SUM(qty*unit_cost) cost FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND substr(datetime(o.created_at,'-3 hours'),1,?)=? GROUP BY product_name""",(len(period),period))
-            cash=rows(c,'SELECT * FROM cash_closings WHERE substr(day,1,?)=?',(len(period),period))
+            pay=rows(c,"SELECT method,SUM(amount) total FROM payments WHERE voided_at IS NULL AND substr(datetime(created_at,'-3 hours'),1,?)=? GROUP BY method ORDER BY total DESC",(len(period),period))
+            items=rows(c,"""SELECT product_name,SUM(qty) qty,SUM(qty*unit_price-line_discount) total,SUM(qty*COALESCE(list_unit,unit_price)) original,SUM(line_discount) abatimento,SUM(qty*unit_cost) cost FROM order_items i JOIN orders o ON o.id=i.order_id JOIN tabs t ON t.id=o.tab_id WHERE o.status<>'Cancelado' AND i.qty>0 AND substr(datetime(o.created_at,'-3 hours'),1,?)=? GROUP BY product_name""",(len(period),period))
+            cash=rows(c,"""SELECT cc.*,COALESCE((SELECT SUM(p.amount) FROM payments p
+                WHERE p.method='Dinheiro' AND p.voided_at IS NULL AND date(p.created_at,'-3 hours')=cc.day),0) AS expected_current
+                FROM cash_closings cc WHERE substr(cc.day,1,?)=?""",(len(period),period))
             return jsonify(payments=pay,items=items,cash=cash)
     replace('report',report)
     @app.post('/api/admin/cash')
@@ -914,7 +980,7 @@ def upgrade(app, db, DB, now, admin_password, valid_image, *, online=False):
         d=payload();day=str(d.get('day',''));datetime.strptime(day,'%Y-%m-%d')
         with db() as c:
             c.execute('BEGIN IMMEDIATE')
-            expected=c.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE method='Dinheiro' AND date(created_at,'-3 hours')=?",(day,)).fetchone()[0]
+            expected=c.execute("SELECT COALESCE(SUM(amount),0) FROM payments WHERE voided_at IS NULL AND method='Dinheiro' AND date(created_at,'-3 hours')=?",(day,)).fetchone()[0]
             c.execute('INSERT INTO cash_closings(day,expected,counted,note,created_at) VALUES(?,?,?,?,?)',(day,expected,integer(d.get('counted')),str(d.get('note',''))[:500],now()))
             audit(c,'fechamento caixa',{'dia':day})
         return jsonify(ok=True)
