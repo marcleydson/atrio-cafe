@@ -21,7 +21,7 @@ Recurso desativado por padrão. O caixa, impressão, preços e recebimentos cont
    ```
    No navegador, confirme a conta indicada e autorize somente **enviar e-mails em seu nome** (`gmail.send`). A ferramenta não lê a caixa, não envia mensagens e não imprime segredos. Não envie o JSON pelo chat, nem o armazene no Git ou Drive compartilhado.
 3. Em Render, serviço correto, adicione **Secret File** chamado `atrio-gmail.json`, com conteúdo do arquivo gerado. O processo lê exclusivamente `/etc/secrets/atrio-gmail.json`. A configuração não toca no OAuth do Drive. Deixe `ATRIO_GMAIL_ENABLED=0` até autorização separada de ativação e teste.
-4. Valide primeiro em ambiente isolado, com dados fictícios e um destinatário controlado/autorizado. Depois, habilite em produção com `ATRIO_GMAIL_ENABLED=1`, confirme versão publicada e teste único aprovado. Não importe contatos reais para homologação.
+4. Com a credencial instalada e os envios automáticos desabilitados, Administração → Cadastrar e gerenciar contatos → **Enviar teste para meu Gmail**. Confirme uma única mensagem fixa para o próprio Gmail configurado, sem utilizar comandas ou vendas. O resultado fica registrado; aceite pelo Gmail não comprova leitura, então confira a caixa de entrada. O teste nunca é repetido automaticamente. Depois de validar, habilite em produção com `ATRIO_GMAIL_ENABLED=1`, confirme versão publicada e teste único aprovado. Não importe contatos reais para homologação.
 5. O envio usa a Gmail API por HTTPS, sem SMTP. O acesso é revogável na conta Google. O Gmail continua sujeito a limites e ao funcionamento dessa conta.
 
 ## Fila e falhas

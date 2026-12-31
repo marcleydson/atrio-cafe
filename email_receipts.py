@@ -22,13 +22,18 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
 
-from flask import jsonify
+from flask import jsonify, session
 
 LOG = logging.getLogger('atrio.email')
 SCOPE = 'https://www.googleapis.com/auth/gmail.send'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 SEND_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
 SECRET_PATH = Path('/etc/secrets/atrio-gmail.json')
+DIAG_KEY = 'gmail_diagnostic_v1'
+DIAG_SUBJECT = 'Átrio Café — teste de configuração de e-mail'
+DIAG_BODY = ('Olá! Este é um e-mail de teste do Átrio Gestão, enviado exclusivamente ao próprio Gmail configurado. '
+             'Nenhuma venda, comanda, pagamento ou dado de cliente foi utilizado. '
+             'Se você recebeu esta mensagem, o envio de e-mail está operacional. — Átrio Gestão')
 STATUSES = {'pending','sending','sent','failed','uncertain','cancelled'}
 
 
@@ -359,7 +364,93 @@ def start(db):
     threading.Thread(target=worker,daemon=True,name='atrio-receipts').start()
 
 
+def diagnostic_available():
+    # Diagnostic is separate from receipt dispatch and never available with
+    # the production receipt feature enabled.
+    return os.environ.get('ATRIO_GMAIL_ENABLED')!='1' and SECRET_PATH.is_file()
+
+
+def diagnostic_status(c):
+    row=c.execute('SELECT value FROM settings WHERE key=?',(DIAG_KEY,)).fetchone()
+    if not row:
+        return 'not_started'
+    try:
+        detail=json.loads(row[0])
+        status=detail['status']
+        if status=='sending':
+            started=datetime.fromisoformat(detail['started_at'])
+            if (datetime.now(timezone.utc)-started).total_seconds()>60:
+                return 'uncertain'
+            return 'sending'
+        return status if status in ('accepted','failed','uncertain') else 'uncertain'
+    except (ValueError,TypeError,KeyError):
+        return 'uncertain'
+
+
+def run_diagnostic(db):
+    # Claim is durable before ANY network I/O. No repeat even after a process
+    # crash, network ambiguity, or a second authenticated administrator click.
+    started=stamp()
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        cur=c.execute('INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)',
+                      (DIAG_KEY,json.dumps(dict(status='sending',started_at=started))))
+        if not cur.rowcount:
+            return None
+    status='failed'
+    try:
+        config=read_credentials()
+        access=token(config)
+    except Exception:
+        pass  # Credential / token request failed before an email could start.
+    else:
+        try:
+            # Only this fixed synthetic body, exclusively the configured
+            # sender. The request cannot supply a recipient, subject or body.
+            result=send(config,access,config['sender'],DIAG_SUBJECT,DIAG_BODY,secrets.token_hex(20))
+            status='accepted' if isinstance(result,dict) and bool(result.get('id')) else 'uncertain'
+        except urllib.error.HTTPError as exc:
+            status='failed' if 400<=exc.code<500 and exc.code!=408 else 'uncertain'
+        except Exception:
+            status='uncertain'
+    with db() as c:
+        c.execute('UPDATE settings SET value=? WHERE key=?',
+                  (json.dumps(dict(status=status,started_at=started,updated_at=stamp())),DIAG_KEY))
+    return status
+
+
 def register(app,db,protected,payload,integer,error,audit):
+    @app.get('/api/admin/email-diagnostic')
+    @protected()
+    def get_email_diagnostic():
+        with db() as c:
+            status=diagnostic_status(c)
+        available=diagnostic_available()
+        nonce=None
+        if available and status=='not_started':
+            nonce=session.get('gmail_diagnostic_nonce')
+            if not nonce:
+                nonce=secrets.token_hex(24)
+                session['gmail_diagnostic_nonce']=nonce
+        return jsonify(available=available,status=status,nonce=nonce)
+
+    @app.post('/api/admin/email-diagnostic')
+    @protected()
+    def post_email_diagnostic():
+        d=payload()
+        nonce=d.get('nonce')
+        expected=session.get('gmail_diagnostic_nonce')
+        if (set(d)!= {'nonce','confirmed'} or d.get('confirmed') is not True or
+            not isinstance(nonce,str) or not re.fullmatch('[a-f0-9]{48}',nonce) or
+            not isinstance(expected,str) or not secrets.compare_digest(nonce,expected)):
+            return error('Confirmação de teste inválida. Abra novamente a janela.',403)
+        if not diagnostic_available():
+            return error('O teste exige a credencial instalada e os envios automáticos desligados.',409)
+        status=run_diagnostic(db)
+        if status is None:
+            return error('O teste já foi solicitado. Atualize a situação; não envie novamente.',409)
+        return jsonify(ok=True,status=status)
+
     @app.get('/api/admin/receipt-contacts')
     @protected()
     def contacts():

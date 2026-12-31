@@ -110,6 +110,9 @@
 <dialog id="receiptContactDialog" aria-labelledby="receiptContactTitle" style="width:min(94vw,570px);max-height:90dvh;overflow:auto">
   <form method="dialog" class="split"><h2 id="receiptContactTitle">Equipe e clientes</h2><button>Fechar</button></form>
   <p id="receiptAvailability"></p>
+  <p id="gmailDiagnosticStatus" role="status"></p>
+  <button type="button" id="gmailDiagnostic" hidden>Enviar teste para meu Gmail</button>
+  <button type="button" id="gmailDiagnosticRefresh" hidden>Atualizar situação do teste</button>
   <label>Cadastro<select id="receiptContactSelect"><option value="">Novo cadastro</option></select></label>
   <form id="receiptContactForm">
     <label>Nome completo<input maxlength="60" id="receiptContactName" required autocomplete="off"></label>
@@ -125,4 +128,4 @@
   <form method="dialog" class="split"><h2 id="receiptAccountTitle">Comprovante por e-mail</h2><button>Fechar</button></form>
   <div id="receiptAccountBody"></div><p id="receiptAccountError" role="alert"></p>
 </dialog>
-<script src="/static/panel2.js?v=330"></script><script src="/static/email_receipts.js?v=1"></script><script src="/static/cash_adjustments.js?v=1"></script><script src="/static/instalar.js"></script></body></html>
+<script src="/static/panel2.js?v=330"></script><script src="/static/email_receipts.js?v=2"></script><script src="/static/cash_adjustments.js?v=1"></script><script src="/static/instalar.js"></script></body></html>

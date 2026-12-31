@@ -9,6 +9,41 @@
     $('receiptAvailability').textContent=data.enabled?'Gmail habilitado.':'Gmail ainda não habilitado; é possível cadastrar contatos.';
     return data;
   }
+  let diagnostic=null;
+  const diagLabels={
+    not_started:'A credencial está instalada. O teste usa somente um e-mail fictício para o próprio Gmail configurado.',
+    sending:'Teste iniciado. Atualize a situação; não repita o envio.',
+    accepted:'Teste aceito pelo Gmail. Confira a caixa de entrada e os enviados.',
+    failed:'Teste recusado ou não iniciado. Não houve nova tentativa automática.',
+    uncertain:'Resultado incerto. Confira o próprio Gmail antes de qualquer nova ação.'
+  };
+  async function refreshDiagnostic(){
+    const btn=$('gmailDiagnostic'), refresh=$('gmailDiagnosticRefresh'), out=$('gmailDiagnosticStatus');
+    try{
+      diagnostic=await api('/api/admin/email-diagnostic');
+      btn.hidden=!(diagnostic.available&&diagnostic.status==='not_started'&&diagnostic.nonce);
+      refresh.hidden=!diagnostic.available&&diagnostic.status==='not_started';
+      out.textContent=diagnostic.available||diagnostic.status!=='not_started'?diagLabels[diagnostic.status]||diagLabels.uncertain:'';
+    }catch(err){
+      btn.hidden=true;refresh.hidden=false;out.textContent='Situação do teste indisponível. Atualize antes de agir.';
+    }
+  }
+  $('gmailDiagnosticRefresh').onclick=refreshDiagnostic;
+  $('gmailDiagnostic').onclick=async()=>{
+    const btn=$('gmailDiagnostic');
+    if(btn.disabled||btn.hidden||!diagnostic?.nonce)return;
+    if(!confirm('Enviar um único e-mail fictício para o próprio Gmail configurado? Nenhuma venda ou comanda será usada.'))return;
+    btn.disabled=true;btn.hidden=true;
+    $('gmailDiagnosticStatus').textContent=diagLabels.sending;
+    try{
+      await api('/api/admin/email-diagnostic','POST',{confirmed:true,nonce:diagnostic.nonce});
+    }catch(err){
+      $('gmailDiagnosticStatus').textContent='Não foi possível confirmar. Confira a situação do teste; não repita o envio.';
+    }finally{
+      await refreshDiagnostic();
+      btn.disabled=false;
+    }
+  };
   function editContact(id){
     const c=contacts.find(row=>String(row.id)===id);
     $('receiptContactName').value=c?.name||'';
@@ -27,6 +62,7 @@
     editContact('');
     select.onchange=()=>editContact(select.value);
     contactDialog.showModal();
+    await refreshDiagnostic();
   }
   $('receiptContacts').onclick=()=>openContacts().catch(e=>alert(e.message));
   $('receiptContactEmail').oninput=()=>{$('receiptContactConsent').checked=false};

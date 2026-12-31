@@ -176,7 +176,7 @@ def scenario():
             assert account(other,'Pessoa B').json['contact'] is None
         # UI entry points available in the same authenticated panel.
         pane=a.get('/painel').get_data(as_text=True)
-        assert 'receiptContactDialog' in pane and 'email_receipts.js?v=1' in pane
+        assert 'receiptContactDialog' in pane and 'email_receipts.js?v=2' in pane
         assert a.get('/static/email_receipts.js').status_code==200
         with db() as c:assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
 
