@@ -201,7 +201,7 @@ function showOrders(){
   const html=orders.map((o,n)=>`<article class="tracked"><strong>${n?'Pedido anterior':'Último pedido'} · #${o.id}</strong>
     <p>${o.panel?'Incluído pelo balcão · ':''}${o.status==='Novo'?(o.items?.every(i=>i.retail)?'Recebido no balcão':'Recebido · aguardando preparo'):safe(o.status)}</p>
     <ul>${(o.items||[]).map((i,j)=>`<li><span>${i.qty} × ${safe(i.product_name)}<small>${safe(i.customization)}</small>
-      ${product(i.product_id)&&o.status!=='Cancelado'?`<button class="link" data-open="${i.product_id}" data-repeat="${o.id}-${j}">Pedir novamente</button>`:''}</span><span>${money(i.qty*i.unit_price)}</span></li>`).join('')}</ul>
+      ${product(i.product_id)&&o.status!=='Cancelado'?`<button class="link" data-open="${i.product_id}" data-repeat="${o.id}-${j}">Pedir novamente</button>`:''}</span><span>${money(i.qty*i.unit_price-(i.line_discount||0))}</span></li>`).join('')}</ul>
     ${o.items?'<b>Subtotal · '+money(o.total)+'</b>':'Consultando itens…'}</article>`).join('');
   if($('tracking-status').innerHTML!==html){$('tracking-status').innerHTML=html;home()}
 }

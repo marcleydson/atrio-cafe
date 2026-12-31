@@ -114,7 +114,7 @@ function showTracking() {
     const title=index===0?'Último pedido':'Pedido anterior';
     const items=(order.items||[]).map(i=>`<li><span>${i.qty} × ${safe(i.product_name)}
       ${i.customization?`<small>${safe(i.customization)}</small>`:''}</span>
-      <span>${money(i.qty*i.unit_price)}</span></li>`).join('');
+      <span>${money(i.qty*i.unit_price-(i.line_discount||0))}</span></li>`).join('');
     return `<article class="tracked"><strong>${title} · #${safe(order.id)}</strong>
       <p>${order.panel?'Incluído pelo balcão · ':''}${safe(status)}</p><ul>${items}</ul>
       ${order.items?`<b>Subtotal · ${money(order.total)}</b>`:'Consultando itens…'}</article>`;
