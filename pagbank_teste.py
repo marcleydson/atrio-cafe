@@ -5,23 +5,56 @@ from urllib.error import HTTPError, URLError
 class CheckoutError(Exception):
     pass
 
-def diagnose(e):
-    # Somente códigos e campos conhecidos. Não registrar corpo, cabeçalhos ou URL.
-    if isinstance(e, HTTPError):
-        label = 'HTTP '+str(e.code)
+def http_diagnostic(e):
+    """Return only allowlisted indicators, never a raw body, URL, token or header."""
+    result={'http_status':int(e.code),'format':'outro','indicator':'nao_identificado'}
+    headers=e.headers or {}
+    mime=str(headers.get('Content-Type','')).lower().split(';',1)[0].strip()
+    if mime in ('application/json','application/problem+json'):
+        result['format']='json'
+    elif mime in ('text/html','application/xhtml+xml'):
+        result['format']='html'
+    ray=str(headers.get('CF-Ray',''))
+    if re.fullmatch(r'[a-fA-F0-9]{8,32}-[A-Z]{3}',ray):
+        result['correlation']=ray
+    try:raw=e.read(32768)
+    except Exception:return result
+    # Recognize specific markers, not arbitrary external strings.
+    lower=raw.lower()
+    if b'browser_signature_banned' in lower or re.search(rb'error\s+1010\b',lower):
+        result['indicator']='bloqueio_seguranca_1010'
+    else:
         try:
-            errors=json.loads(e.read(32768)).get('error_messages', [])
-            fields={'reference_id','expiration_date','items','quantity','name','unit_amount',
-                    'payment_methods','payment_notification_urls','redirect_url','return_url',
-                    'customer','customer_modifiable','type','authorization','notification_urls'}
-            for err in errors[:3]:
-                code=str(err.get('code',''))
-                if re.fullmatch('[0-9]{1,8}',code):label+=' código '+code
-                for field in re.findall('[a-z_]+',str(err.get('parameter_name','')).lower()):
-                    if field in fields:label+=' '+field
-        except Exception:
-            pass
-        return label
+            data=json.loads(raw)
+            errors=data.get('error_messages',[]) if isinstance(data,dict) else []
+            known={'allowlist_access_required','whitelist_access_required','access_denied',
+                   'invalid_token','unauthorized','forbidden','invalid_value','required_parameter'}
+            if isinstance(errors,list):
+                codes=[]
+                for err in errors[:3]:
+                    if not isinstance(err,dict):continue
+                    for key in ('error','code'):
+                        code=str(err.get(key,'')).lower()
+                        if code in known or re.fullmatch(r'[0-9]{1,8}',code):
+                            if code not in codes:codes.append(code)
+                if codes:
+                    result['codes']=codes
+                    if any(x in codes for x in ('allowlist_access_required','whitelist_access_required')):
+                        result['indicator']='allowlist'
+                    elif any(x in codes for x in ('access_denied','forbidden')):
+                        result['indicator']='acesso_negado'
+                    elif 'invalid_token' in codes or 'unauthorized' in codes:
+                        result['indicator']='credencial'
+                    else:result['indicator']='erro_json'
+        except (ValueError,TypeError,UnicodeError):
+            if result['format']=='html' and e.code==403:
+                result['indicator']='bloqueio_html_403'
+    return result
+
+def diagnose(e):
+    if isinstance(e, HTTPError):
+        safe=http_diagnostic(e)
+        return 'HTTP '+str(safe['http_status'])+' '+safe['indicator']+(' '+','.join(safe.get('codes',[])) if safe.get('codes') else '')
     if isinstance(e,CheckoutError):return str(e)
     if isinstance(e,TimeoutError):return 'TEMPO_ESGOTADO'
     if isinstance(e,URLError):return 'CONEXAO'
@@ -43,7 +76,7 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
-def bank(path, body=None):
+def bank(path, body=None, *, include_status=False):
     token=os.environ['PAGBANK_SANDBOX_TOKEN'].strip()
     if token.lower().startswith('bearer '):token=token[7:].strip()
     if not token or not token.isascii() or not token.isprintable() or ' ' in token:
@@ -53,7 +86,8 @@ def bank(path, body=None):
         headers={'Content-Type':'application/json','Accept':'application/json',
                  'Authorization':'Bearer '+token})
     with build_opener(NoRedirect()).open(req,timeout=10) as f:
-        return json.load(f)
+        data=json.load(f)
+        return (data,int(f.status)) if include_status else data
 
 def snapshot(c,tid):
     tab=c.execute('SELECT * FROM tabs WHERE id=? AND closed_at IS NULL',(tid,)).fetchone()
@@ -81,13 +115,16 @@ def reserve(c,tid,expected,ts):
     c.execute("INSERT INTO pb_test(ref,tid,amount,until_ts,state) VALUES(?,?,?,?,'creating')",(ref,tid,expected,ts+900))
     return ref,None
 
-def checkout(ref,value,origin,ts,table):
+def checkout_payload(ref,value,origin,ts,table):
     end=datetime.fromtimestamp(ts+900,timezone(timedelta(hours=-3)))
-    result=bank('checkouts',dict(reference_id=ref,expiration_date=end.isoformat(),
+    return dict(reference_id=ref,expiration_date=end.isoformat(),
         items=[dict(reference_id=ref,name='Átrio Café - Mesa '+str(table),quantity=1,unit_amount=value)],
         payment_methods=[dict(type='PIX'),dict(type='CREDIT_CARD')],
         payment_notification_urls=[origin+'/pb/evento'],
-        redirect_url=origin+'/pb/retorno'))
+        redirect_url=origin+'/pb/retorno')
+
+def checkout(ref,value,origin,ts,table):
+    result=bank('checkouts',checkout_payload(ref,value,origin,ts,table))
     links=result.get('links') if isinstance(result,dict) else None
     if not isinstance(links,list):raise CheckoutError('SEM_LINKS')
     link=next((x.get('href') for x in links if isinstance(x,dict) and x.get('rel')=='PAY'),None)
@@ -154,6 +191,64 @@ def setup():
             if 'id="tracking-status"' in html:
                 html=html.replace('</body>','<script src="/static/pagbank_teste.js"></script></body>')
             response.set_data(html)
+        return response
+
+    # A single explicitly authorized probe, completely separate from orders and payments.
+    # Never call it at startup and never retry automatically after a failure.
+    from flask import session, render_template_string, redirect
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS pb_diagnostic_once(
+            id INTEGER PRIMARY KEY CHECK(id=1), result TEXT NOT NULL)""")
+    @app.route('/pb/diagnostico', methods=['GET','POST'])
+    def diagnostic():
+        if session.get('role')!='admin':abort(401)
+        if os.environ.get('ATRIO_TEST')!='1' or origin!='https://atrio-cafe-testes.onrender.com':
+            # Local tests explicitly mock the external call; only the intended hosted
+            # Sandbox can run this administrative route.
+            abort(403)
+        if request.method=='POST':
+            nonce=request.form.get('nonce','')
+            expected=session.pop('pb_diagnostic_nonce','')
+            if not nonce or not expected or not secrets.compare_digest(nonce,expected):
+                abort(403)
+            stamp=datetime.now(timezone.utc).isoformat(timespec='seconds')
+            with db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                prior=c.execute('SELECT 1 FROM pb_diagnostic_once WHERE id=1').fetchone()
+                if prior:return redirect('/pb/diagnostico',303)
+                c.execute('INSERT INTO pb_diagnostic_once VALUES(1,?)',(json.dumps({'started_utc':stamp,'indicator':'em_execucao'}),))
+            # A fictitious checkout of R$1,00; no order, payment, or payment URL used.
+            ref=secrets.token_hex(16)
+            try:
+                response,status=bank('checkouts',checkout_payload(ref,100,origin,int(time()),'DIAGNOSTICO'),include_status=True)
+                result={'http_status':status,'indicator':'checkout_criado','response_json':isinstance(response,dict),
+                        'pay_link_present':any(isinstance(x,dict) and x.get('rel')=='PAY' for x in (response.get('links',[]) if isinstance(response,dict) and isinstance(response.get('links'),list) else []))}
+            except HTTPError as e:
+                result=http_diagnostic(e)
+            except Exception as e:
+                result={'indicator':diagnose(e)}
+            result.update(started_utc=stamp,reference=ref,environment='Sandbox',endpoint='POST /checkouts')
+            with db() as c:
+                c.execute('UPDATE pb_diagnostic_once SET result=? WHERE id=1',(json.dumps(result),))
+            app.logger.warning('PB_SANDBOX DIAGNOSTICO %s',json.dumps(result,separators=(',',':')))
+            return redirect('/pb/diagnostico',303)
+        with db() as c:
+            row=c.execute('SELECT result FROM pb_diagnostic_once WHERE id=1').fetchone()
+        nonce=secrets.token_urlsafe(32)
+        session['pb_diagnostic_nonce']=nonce
+        page=render_template_string("""<!doctype html><html lang="pt-BR"><meta charset="utf-8">
+          <title>Diagnóstico Sandbox PagBank</title><link rel="stylesheet" href="/static/style.css">
+          <body><main><div class="card"><h1>Diagnóstico Sandbox PagBank</h1>
+          <p>Uma única requisição de checkout fictício de R$ 1,00. Não recebe pagamento, nem cria comanda. Nenhum dado real será utilizado.</p>
+          {% if result %}<h2>Resultado seguro</h2><pre id="result">{{ result }}</pre>
+          <p>O diagnóstico não será repetido automaticamente.</p>
+          {% else %}<form method="post"><input type="hidden" name="nonce" value="{{ nonce }}">
+          <button type="submit">Executar teste único no Sandbox</button></form>{% endif %}
+          <p><a href="/painel">Voltar ao painel de testes</a></p></div></main></body></html>""",
+          nonce=nonce,result=json.dumps(json.loads(row['result']),ensure_ascii=False,indent=2) if row else None)
+        from flask import make_response
+        response=make_response(page)
+        response.headers['Cache-Control']='no-store'
         return response
 
     @app.post('/pb/mesa')
